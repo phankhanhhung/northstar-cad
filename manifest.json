@@ -1,0 +1,32 @@
+{
+  "id": "northstar.cad",
+  "version": "0.1.1",
+  "displayName": "CAD",
+  "trust": "native",
+  "packaging": "remote",
+  "runtime": "dom",
+  "entry": { "module": "northstar.cad/0.1.1/app.js" },
+  "requires": { "features": ["drive.files"] },
+  "capabilities": ["resource.read", "resource.write"],
+  "contributes": {
+    "routes": ["/cad", "/cad/:item"],
+    "files": [
+      {
+        "kind": "northstar.cad.dwg",
+        "extension": ".dwg",
+        "open": "/cad/file-:id",
+        "new": "/cad/new-dwg",
+        "label": { "vi": "Bản vẽ DWG", "en": "DWG drawing" },
+        "newLabel": { "vi": "Bản vẽ DWG mới", "en": "New DWG drawing" }
+      },
+      {
+        "kind": "northstar.cad.dxf",
+        "extension": ".dxf",
+        "open": "/cad/file-:id",
+        "new": "/cad/new-dxf",
+        "label": { "vi": "Bản vẽ DXF", "en": "DXF drawing" },
+        "newLabel": { "vi": "Bản vẽ DXF mới", "en": "New DXF drawing" }
+      }
+    ]
+  }
+}

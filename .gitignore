@@ -53,3 +53,8 @@ docs/plugin-template-v2/Cargo.lock
 /benches/local_measurements/*
 !/benches/local_measurements/README.md
 android/runtime_libs
+
+# Generated NorthStar web module and local smoke tests
+/dist-remote/
+/.northstar/
+/.wrangler/

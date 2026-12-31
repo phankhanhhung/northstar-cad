@@ -1,0 +1,21 @@
+{
+  "name": "northstar-cad",
+  "private": true,
+  "version": "0.1.1",
+  "type": "module",
+  "northstar": {
+    "app": "northstar.cad",
+    "manifest": "manifest.json",
+    "built": "app.js"
+  },
+  "scripts": {
+    "build:remote": "python northstar/build.py",
+    "build": "npm run build:remote",
+    "dev": "python northstar/serve.py",
+    "dev:drive": "npm run build:remote && node northstar/test-home.mjs --preview",
+    "test:drive": "node --experimental-transform-types northstar/drive-walk.mjs",
+    "test:fixtures": "node northstar/fixture-walk.mjs",
+    "test": "node --test northstar/module.test.mjs"
+  },
+  "engines": { "node": ">=22" }
+}
