@@ -12,19 +12,24 @@ if (document.documentElement.hasAttribute('data-drive')) {
 }
 
 async function binary() {
-  const response = await fetch(new URL('./OpenCADStudio_bg.wasm', import.meta.url))
+  const response = await fetch(new URL('./OpenCADStudio_bg.wasm.gz', import.meta.url))
   if (!response.ok) throw new Error('CAD engine HTTP ' + response.status)
   const size = Number(response.headers.get('content-length'))
-  if (!size || response.headers.has('content-encoding')) return response
-  let loaded = 0
-  const stream = response.body.pipeThrough(new TransformStream({
-    transform(chunk, controller) {
-      loaded += chunk.byteLength
-      progress.value = 100 * loaded / size
-      controller.enqueue(chunk)
-    },
-  }))
-  return new Response(stream, { headers: { 'Content-Type': 'application/wasm' } })
+  let stream = response.body
+  if (size && !response.headers.has('content-encoding')) {
+    let loaded = 0
+    stream = stream.pipeThrough(new TransformStream({
+      transform(chunk, controller) {
+        loaded += chunk.byteLength
+        progress.value = 100 * loaded / size
+        controller.enqueue(chunk)
+      },
+    }))
+  }
+  // The .gz is a packaged asset, independent of HTTP transfer compression.
+  return new Response(stream.pipeThrough(new DecompressionStream('gzip')), {
+    headers: { 'Content-Type': 'application/wasm' },
+  })
 }
 
 try {

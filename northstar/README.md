@@ -63,6 +63,11 @@ tham chiếu mới có thể bị loại. Worker và tài nguyên tĩnh đến t
 được kiểm tra SHA-256. Các thay đổi khác trên nhánh Rust của fork không tham gia
 vào bản dựng này.
 
+Để mỗi tệp tải lên qua Wrangler nằm trong giới hạn 300 MiB, gói phát hành
+nén WASM bằng gzip và so sánh SHA-256 sau giải nén với bản biên dịch gốc.
+Trình duyệt cần hỗ trợ `DecompressionStream('gzip')`. Trình nạp giải nén
+theo luồng trong khi tải để WebAssembly có thể biên dịch ngay.
+
 Gói WASM trong `dist/northstar-cache` được lưu theo commit, nội dung bản vá
 và phiên bản wasm-bindgen. Mỗi lần đóng gói đều kiểm tra lại SHA-256 của từng
 tệp đã tạo. Khi nâng engine, cập nhật `northstar/build.py`, `northstar/engine.py`
