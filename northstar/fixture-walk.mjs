@@ -2,14 +2,14 @@
 import { resolve } from 'node:path'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
+import { checkDxfBlocks, checkOriginal, checkRoundTrip } from './fixture-checks.mjs'
 import { editor, chooseName } from '../walk.mjs'
 import { home, load, runWalk } from './test-home.mjs'
 
 const { chromium } = await load('node_modules/@northstar/tools/src/browser.mjs')
 const { apps, components, session, answers } = home({ preview: true })
-// Only this matched pair of 2016 fixtures has these specific handles. Verify
-// the source links before identifying its two obsolete dimension pictures.
-function unusedPictures() {
+// Check that the test source still has the two unreferenced pictures.
+function verifyFixtureReferences() {
   const text = readFileSync('tests/fixtures/plot/page-setups-metric.dxf', 'utf8')
   const lines = text.trim().split(/\r?\n/).map(s => s.trim())
   const references = []
@@ -23,16 +23,8 @@ function unusedPictures() {
     if (['1ED', '207'].includes(value) && !['5', '330'].includes(code)) throw new Error('Unexpected block link')
   }
   if (!isDeepStrictEqual(references, [['DIMENSION', '2', '*D3']])) throw new Error('Fixture links changed')
-  return new Set(['1ED', '207'])
 }
-const orphanOwners = unusedPictures()
-function sameEntity(a, b) {
-  if (!b) return false
-  // The DWG writer may renumber the dimension block *D3 to *D1.
-  // Its owner, all ten child handles and all other exposed fields must match.
-  if (a.owner === '22C' && a.space === '*D3' && b.space === '*D1') b = { ...b, space: '*D3' }
-  return isDeepStrictEqual(a, b)
-}
+verifyFixtureReferences()
 const layouts = cad => cad.inside.evaluate(async () => {
   const reply = await window.ocsControl.request({ op: 'layouts' })
   if (!reply.ok) throw new Error(reply.error)
@@ -43,11 +35,17 @@ const walk = {
   session, answers,
   async walk({ page, shell }) {
     page.setDefaultTimeout(25000)
+    const checkSavedDxf = async () => {
+      const id = new URL(page.url()).pathname.split('/cad/file-')[1]
+      const text = await shell.disk(async (disk, id) => new TextDecoder().decode((await disk.open(id)).bytes), id)
+      checkDxfBlocks(text)
+    }
     const drive = page.locator('.app-root[data-app="northstar.drive"]')
     await page.goto(shell.origin + '/drive')
     for (const format of ['dwg', 'dxf']) {
       const name = 'Mặt bằng 2016 ' + format.toUpperCase()
       const fixture = readFileSync('tests/fixtures/plot/page-setups-metric.' + format)
+      if (format === 'dxf') checkDxfBlocks(fixture.toString('utf8'))
       await drive.locator('input[type=file]').setInputFiles({
         name: name + '.' + format, mimeType: 'application/octet-stream', buffer: fixture,
       })
@@ -55,6 +53,8 @@ const walk = {
       await row.click()
       const cad = await editor(page)
       const before = await cad.query()
+      checkOriginal(before)
+      shell.check(format + ' starts with 10 entities in each of *D1, *D2 and *D3', before.length === 38)
       const initial = await layouts(cad)
       shell.check(format + ' opens the external drawing and all 3 paper layouts',
         initial.includes('A4 1-100') && initial.includes('A3 - plotter') && initial.includes('ARCH D - PLOTTER'), initial)
@@ -62,29 +62,28 @@ const walk = {
       await cad.status('edited').waitFor()
       await cad.run('QSAVE')
       await cad.status('here').waitFor()
+      if (format === 'dxf') await checkSavedDxf()
       await cad.button('drive').click()
       await row.click()
-      const fresh = await editor(page)
+      let fresh = await editor(page)
       const final = await layouts(fresh)
       const after = await fresh.query()
-      writeFileSync(resolve('dist', 'entities-' + format + '.json'), JSON.stringify({ before, after }, null, 2))
-      shell.check(format + ' preserves layout names', JSON.stringify(initial) === JSON.stringify(final), final)
-      const existing = new Map(before.map(e => [e.handle, e]))
-      const reopened = new Map(after.map(e => [e.handle, e]))
-      const retained = before.filter(e => !orphanOwners.has(e.owner))
-      const omitted = before.filter(e => !reopened.has(e.handle))
-      const added = after.filter(e => !existing.has(e.handle))
-      if (omitted.length) console.log(format + ' omitted ' + omitted.length + ' entities, owners ' +
-        [...new Set(omitted.map(e => e.owner))].join(', '))
-      shell.check(format + ' keeps all referenced entities, including measurement and 6 viewports',
-        retained.length === 18 && retained.some(e => e.type === 'Dimension' && Math.abs(e.measurement - 10) < 1e-12) &&
-        retained.filter(e => e.type === 'Viewport').length === 6 &&
-        retained.every(e => sameEntity(e, reopened.get(e.handle))))
-      shell.check(format + ' only unreferenced dimension pictures may be absent',
-        omitted.every(e => orphanOwners.has(e.owner)) &&
-        before.filter(e => reopened.has(e.handle)).every(e => sameEntity(e, reopened.get(e.handle))))
-      shell.check(format + ' adds exactly the drawn line', added.length === 1 && added[0].type === 'Line' &&
-        isDeepStrictEqual(added[0].start, [21, 22, 0]) && isDeepStrictEqual(added[0].end, [29, 30, 0]))
+      shell.check(format + ' preserves layout names', isDeepStrictEqual(initial, final), final)
+      checkRoundTrip(before, before, after, 1)
+      shell.check(format + ' retains all 38 entities and adds just the line after QSAVE', after.length === 39)
+      await fresh.run('CIRCLE 41,42 3')
+      await fresh.status('edited').waitFor()
+      await fresh.shortcut()
+      await fresh.status('here').waitFor()
+      if (format === 'dxf') await checkSavedDxf()
+      await fresh.button('drive').click()
+      await row.click()
+      fresh = await editor(page)
+      const second = await fresh.query()
+      writeFileSync(resolve('dist', 'roundtrip-' + format + '.json'), JSON.stringify({ before, after, second }, null, 2))
+      checkRoundTrip(before, after, second, 2)
+      shell.check(format + ' keeps all 39 earlier entities and adds only the circle on Ctrl+S', second.length === 40)
+      shell.check(format + ' keeps the original layouts through both saves', isDeepStrictEqual(initial, await layouts(fresh)))
       if (format === 'dwg') {
         const other = await shell.another()
         await other.goto(page.url())

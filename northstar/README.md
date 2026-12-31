@@ -22,12 +22,10 @@ Trình duyệt cần hỗ trợ WebAssembly và WebGL 2.
   một lần trước khi đóng bản vẽ. Các nét vẽ thêm trong lúc lưu vẫn ở trong CAD.
 - Mỗi lần chỉ làm việc với một bản vẽ Drive trong CAD. Hãy lưu trước khi chuyển
   ứng dụng ở thanh điều hướng của Home. Bản này chưa tự lưu hoặc đồng soạn.
-- Để giữ nguyên mọi bản ghi của một bản thiết kế cũ, hãy **Lưu bản sao** trước
-  khi chỉnh sửa. Trên cặp mẫu 2016 ở `tests/fixtures/plot`, khi ghi lại, engine
-  loại hai khối kích thước không được tham chiếu (`*D1`, `*D2`, tổng cộng 20
-  đối tượng). Tên khối đang dùng có thể đổi khi lưu DWG. Bộ thử đối chiếu
-  các đối tượng còn được tham chiếu, gồm đường 10 m, kích thước, sáu khung nhìn,
-  và kiểm tra tên ba bố cục in. Kết quả không bảo đảm mọi thuộc tính của mọi tệp CAD.
+- Khi chỉnh sửa bản thiết kế cũ, dùng **Lưu bản sao** để giữ nguyên tệp gốc.
+  Khi ghi tệp, CAD giữ các khối kích thước không có tham chiếu từ trước.
+  Dữ liệu đã mất trong những lần lưu bằng bản cũ cần lấy từ phiên bản trước
+  của tệp trên Drive hoặc từ bản sao gốc.
 
 Hai loại tệp `northstar.cad.dwg` và `northstar.cad.dxf` được đăng ký trong manifest.
 CAD dùng `host.disk` của Home, lưu trực tiếp dữ liệu nhị phân và dùng phiên bản đã mở
@@ -49,12 +47,26 @@ Cần Python 3.11 trở lên và Node.js 22 trở lên, với lệnh `python` c�
 - Chạy `npm run dev` để mở [CAD độc lập](http://127.0.0.1:5187/cad) với chức năng tải tệp xuống.
   Dừng bằng Ctrl+C.
 
-Lần đầu, trình đóng gói tải ZIP phát hành vào `dist/northstar-cache` và kiểm tra SHA-256.
-Lệnh `npm run build` tạo `dist-remote`. Gói web này dùng WASM đã biên dịch từ
-[mã nguồn của bản phát hành](https://github.com/HakanSeven12/OpenCADStudio/tree/ee68090f69da8216cb73d8d25d8a2f1caef09f03).
-Thay đổi mã Rust trên nhánh hiện tại sẽ chưa có hiệu lực trong bản này.
-Xem `Trunk.toml` để biên dịch bản web từ mã nguồn. Khi đổi phiên bản cần cập nhật
-thông tin gói trong `northstar/build.py`, tên hai tệp trong `northstar/boot.js` và nhãn trong `northstar/app.js`.
+### Dựng engine cho Drive
+
+`npm run build` tạo `dist-remote`. Lần đầu cần Git với lịch sử chứa
+[mã nguồn v2026.53](https://github.com/HakanSeven12/OpenCADStudio/tree/ee68090f69da8216cb73d8d25d8a2f1caef09f03),
+Rust có target `wasm32-unknown-unknown`, `wasm-bindgen-cli` 0.2.108 theo Cargo.lock
+và Clang có hỗ trợ wasm32. Trên Windows có thể đặt `CC_wasm32_unknown_unknown`
+và `AR_wasm32_unknown_unknown` tới `clang.exe` và `llvm-ar.exe` của WASI SDK.
+
+`northstar/engine.py` trích xuất đúng commit đã ghim vào thư mục tạm, áp dụng
+[`keep-dimension-blocks.patch`](keep-dimension-blocks.patch) và biên dịch ứng dụng
+bằng `cargo build --locked`. Phần chuẩn bị hình kích thước chạy trước khi chuyển
+bản vẽ cho worker. Chỉ các khối vừa bị thay thế trong bước này và không còn ai
+tham chiếu mới có thể bị loại. Worker và tài nguyên tĩnh đến từ ZIP cùng phiên bản
+được kiểm tra SHA-256. Các thay đổi khác trên nhánh Rust của fork không tham gia
+vào bản dựng này.
+
+Gói WASM trong `dist/northstar-cache` được lưu theo commit, nội dung bản vá
+và phiên bản wasm-bindgen. Mỗi lần đóng gói đều kiểm tra lại SHA-256 của từng
+tệp đã tạo. Khi nâng engine, cập nhật `northstar/build.py`, `northstar/engine.py`
+và nhãn trong `northstar/app.js`, rồi kiểm tra lại bản vá với mã nguồn mới.
 
 ## Kiểm tra
 
@@ -65,8 +77,11 @@ thông tin gói trong `northstar/build.py`, tên hai tệp trong `northstar/boot
   Chromium với máy chủ mô phỏng của Drive. Có thể đặt `CHROME_PATH` tới trình duyệt.
   Bài thử dùng hồ sơ trống để kiểm tra tệp trên máy chủ và lưu ảnh ở `dist/qa-drive`.
 - Sau `npm run build`, chạy `npm run test:fixtures` để nhập cặp bản vẽ DWG/DXF
-  từ `tests/fixtures/plot` vào Drive trên máy, kiểm tra tên các layout, đường vẽ sau khi
-  chỉnh sửa và cách xử lý khi hai thẻ cùng thay đổi một tệp.
+  từ `tests/fixtures/plot` vào Drive trên máy. Bộ thử lưu và mở lại hai lần,
+  so sánh đủ 38 đối tượng ban đầu theo handle, kể cả 20 đối tượng của `*D1`
+  và `*D2`, khối đang dùng `*D3`, kích thước 10 m, sáu khung nhìn và tên
+  ba bố cục in. Tệp DXF còn được kiểm tra trực tiếp các bản ghi khối.
+  Kiểm thử này chỉ bao quát các thuộc tính và tệp mẫu nêu trên.
 - Trình soạn thảo chạy trong iframe cùng nguồn. Gói này dùng cho thử nghiệm nội bộ,
   không đăng ký service worker của trang gốc hoặc nạp mã phân tích lượt truy cập.
 

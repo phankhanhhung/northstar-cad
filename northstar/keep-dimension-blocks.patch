@@ -1,0 +1,98 @@
+--- a/crates/ocs_render/src/scene/explode.rs
++++ b/crates/ocs_render/src/scene/explode.rs
+@@ -2321,11 +2321,13 @@
+     shared
+ }
+
+-/// Remove `*D` pictures no dimension, insert or scale representation refers to
+-/// any more: a rotated
+-/// or mirrored dimension detaches its old one (kept in the open drawing so an
+-/// undo can point back to it), which a saved file should not carry.
+-fn drop_detached_dimension_blocks(doc: &mut Document) {
++/// Only a picture replaced by this bake is eligible for cleanup. An incoming
++/// drawing can contain unreferenced *D definitions with real geometry. Neither
++/// an anonymous name nor the absence of a reference makes them disposable.
++fn drop_replaced_dimension_blocks(doc: &mut Document, replaced: &rustc_hash::FxHashSet<String>) {
++    if replaced.is_empty() {
++        return;
++    }
+     let named: std::collections::HashSet<String> = doc
+         .entities()
+         .chain(
+@@ -2358,7 +2360,7 @@
+         .iter()
+         .filter(|record| {
+             let upper = record.name.to_ascii_uppercase();
+-            upper.starts_with("*D")
++            replaced.contains(&upper)
+                 && !named.contains(&upper)
+                 && !represented.contains(&record.handle)
+         })
+@@ -2394,7 +2396,7 @@
+
+ /// Build missing anonymous dimension geometry blocks before writing.
+ pub fn bake_dimension_blocks(doc: &mut Document) {
+-    drop_detached_dimension_blocks(doc);
++    let mut replaced = rustc_hash::FxHashSet::default();
+     // Keep group-10 in step and find missing blocks in one entity pass. Existing
+     // `*D` blocks are the save cache: only invalidated/new dimensions enter the
+     // relatively expensive geometry generation below.
+@@ -2456,13 +2458,19 @@
+         }
+
+         if let Some(EntityType::Dimension(d)) = doc.get_entity_mut(handle) {
++            // Record a replacement only after its new block has been built.
++            // A missing reference may happen to match a newly allocated name.
++            let old = d.base().block_name.to_ascii_uppercase();
++            if old.starts_with("*D") && old != name {
++                replaced.insert(old);
++            }
+             d.base_mut().block_name = name;
+             // Baked geometry uses absolute coordinates.
+             d.base_mut().insertion_point = Vector3::new(0.0, 0.0, 0.0);
+         }
+     }
+     // A shared picture whose sharers were all rebaked is now unreferenced.
+-    drop_detached_dimension_blocks(doc);
++    drop_replaced_dimension_blocks(doc, &replaced);
+ }
+
+ /// Drop baked dimension geometry so the next save regenerates it.
+@@ -2918,14 +2926,30 @@
+     }
+
+     #[test]
+-    fn baking_still_drops_a_dimension_block_nothing_refers_to() {
++    fn baking_preserves_unreferenced_dimension_geometry_and_markers() {
+         let mut doc = Document::new();
+-        dimension_with_represented_block(&mut doc);
+-        let mut record = document::tables::BlockRecord::new("*D3");
+-        record.handle = doc.allocate_handle();
+-        doc.block_records.add(record).unwrap();
+-        bake_dimension_blocks(&mut doc);
+-        assert!(doc.block_records.get("*D3").is_none());
++        let handle = dimension_with_represented_block(&mut doc);
++        let Some(EntityType::Dimension(dim)) = doc.get_entity_mut(handle) else {
++            panic!("missing dimension")
++        };
++        let name = std::mem::take(&mut dim.base_mut().block_name);
++        let record = doc.block_records.get(&name).unwrap().clone();
++        assert!(!record.entity_handles.is_empty());
++        for _ in 0..2 {
++            bake_dimension_blocks(&mut doc);
++            let kept = doc.block_records.get(&name).unwrap();
++            assert_eq!(kept.handle, record.handle);
++            assert_eq!(kept.block_entity_handle, record.block_entity_handle);
++            assert_eq!(kept.block_end_handle, record.block_end_handle);
++            assert_eq!(kept.entity_handles, record.entity_handles);
++            for &h in &kept.entity_handles {
++                assert_eq!(doc.get_entity(h).unwrap().common().owner_handle, record.handle);
++            }
++            let Some(EntityType::Dimension(dim)) = doc.get_entity(handle) else {
++                panic!("missing dimension")
++            };
++            assert_ne!(dim.base().block_name, name, "must not reuse the old definition");
++        }
+     }
+
+     #[test]

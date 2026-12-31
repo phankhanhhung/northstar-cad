@@ -12,7 +12,7 @@ if (document.documentElement.hasAttribute('data-drive')) {
 }
 
 async function binary() {
-  const response = await fetch(new URL('./OpenCADStudio-a9af672c9d4a75c2_bg.wasm', import.meta.url))
+  const response = await fetch(new URL('./OpenCADStudio_bg.wasm', import.meta.url))
   if (!response.ok) throw new Error('CAD engine HTTP ' + response.status)
   const size = Number(response.headers.get('content-length'))
   if (!size || response.headers.has('content-encoding')) return response
@@ -28,7 +28,7 @@ async function binary() {
 }
 
 try {
-  const bindings = await import('./OpenCADStudio-f4997ea81c0fd55d.js')
+  const bindings = await import('./OpenCADStudio.js')
   const wasm = await bindings.default({ module_or_path: await binary() })
   window.wasmBindings = bindings
   dispatchEvent(new CustomEvent('TrunkApplicationStarted', { detail: { wasm } }))

@@ -1,4 +1,4 @@
-"""Package the verified upstream browser release for the NorthStar CAD module."""
+"""Package the patched application with its matching upstream worker and assets."""
 import hashlib
 import json
 import shutil
@@ -6,6 +6,8 @@ import urllib.request
 import zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+from engine import install
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "dist-remote"
@@ -41,7 +43,7 @@ def embed_location(engine):
     # Home frames a same-origin srcdoc, which has no query string. Supply the
     # upstream embed flags only to the generated Window.location binding.
     # An event's origin and KeyboardEvent.location must never be rewritten.
-    glue, = engine.glob("OpenCADStudio-*.js")
+    glue = engine / "OpenCADStudio.js"
     code = glue.read_text(encoding="utf-8")
     getter = "const ret = arg0.location;"
     if code.count(getter) != 2:
@@ -65,7 +67,7 @@ def build():
             if item.is_dir() or not item.filename.startswith("app/"):
                 continue
             name = item.filename.removeprefix("app/")
-            if not name.startswith(("OpenCADStudio-", "snippets/", "worker_pkg/", "fonts/",
+            if not name.startswith(("worker_pkg/", "fonts/",
                                     "ocs-", "app-icon-")) and name not in {
                     "release.json", "locale-labels.json", "discussions.json", "logo.svg"}:
                 continue
@@ -81,16 +83,22 @@ def build():
     # third-party thumbnail requests when opening a local drawing.
     for feed in ("videos.json", "supporters.json"):
         (engine / feed).write_text("[]\n", encoding="utf-8")
+    install(SOURCE, engine)
     embed_location(engine)
     for name in ("app.js", "drive.js", "workspace.js"):
         shutil.copyfile(ROOT / "northstar" / name, OUT / name)
     shutil.copyfile(ROOT / "northstar/boot.js", engine / "boot.js")
+    # Retire the two old generated binaries only after installing the new loader.
+    for old in ("OpenCADStudio-a9af672c9d4a75c2_bg.wasm", "OpenCADStudio-f4997ea81c0fd55d.js"):
+        (engine / old).unlink(missing_ok=True)
     shutil.copyfile(ROOT / "LICENSE", engine / "LICENSE.txt")
     shutil.copyfile(ROOT / "THIRD_PARTY.md", engine / "THIRD_PARTY.txt")
     (engine / "SOURCE.txt").write_text(
         f"Open CAD Studio v{VERSION}\n{UPSTREAM}/tree/{SOURCE}\n"
         f"{UPSTREAM}/releases/tag/v{VERSION}\nGPL-3.0-or-later. See LICENSE.txt and THIRD_PARTY.txt.\n"
-        "NorthStar CAD adds Drive integration, a custom loader and an embedded location binding.\n"
+        "NorthStar CAD rebuilds the application with keep-dimension-blocks.patch.\n"
+        "The worker and static assets are from the verified release.\n"
+        "NorthStar adds Drive integration, a custom loader and an embedded location binding.\n"
         "https://github.com/phankhanhhung/northstar-cad/tree/feat/northstar-cad/northstar\n"
         "See ../published.json for the exact NorthStar source commit.\n",
         encoding="utf-8")
