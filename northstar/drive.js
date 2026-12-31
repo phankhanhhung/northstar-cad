@@ -47,6 +47,9 @@ export class Drawing {
   }
 
   observe(change) {
+    // During create we don't know the new id yet. Keep the last notification
+    // per file only until the local write returns its id and base revision.
+    this.duringWrite?.set(change.id, change)
     if (!this.file || change.id !== this.file.id) return
     this.removed = change.type === 'removed'
     if (change.file && change.file.revision >= this.file.revision) this.file = change.file
@@ -63,21 +66,30 @@ export class Drawing {
     if (this.host.signal.aborted) fail('closing')
     checkBytes(format, bytes)
     if (this.host.entitlements.access() !== 'full' || this.file?.readOnly) fail('read-only')
+    if (this.duringWrite) fail('refused')
+    const changes = this.duringWrite = new Map()
     let file
-    if (destination) {
-      const name = destination.name.trim().replace(/\.(dwg|dxf)$/i, '').trim()
-      if (!name) fail('name')
-      file = await this.host.disk.create(name, kinds[format], bytes, { place: destination.place })
-    } else {
-      if (this.blocked) fail(this.blocked)
-      if (!this.file || this.format !== format) fail('invalid')
-      file = await this.host.disk.save(this.file.id, bytes, this.base)
+    try {
+      if (destination) {
+        const name = destination.name.trim().replace(/\.(dwg|dxf)$/i, '').trim()
+        if (!name) fail('name')
+        file = await this.host.disk.create(name, kinds[format], bytes, { place: destination.place })
+      } else {
+        if (this.blocked) fail(this.blocked)
+        if (!this.file || this.format !== format) fail('invalid')
+        file = await this.host.disk.save(this.file.id, bytes, this.base)
+      }
+    } finally {
+      this.duringWrite = null
     }
     this.format = format
-    // A newer notification may have arrived while this write was pending.
     const latest = this.file
     this.bind(file)
     if (latest?.id === file.id && latest.revision > file.revision) this.file = latest
+    // A sync acknowledgement clears waitingSince without changing revision.
+    // It updates metadata only, never the base used for the next write.
+    const change = changes.get(file.id)
+    if (change) this.observe(change)
     return file
   }
 }

@@ -7,6 +7,22 @@ const { chromium } = await load('node_modules/@northstar/tools/src/browser.mjs')
 const { Server } = await load('test/world/server.ts')
 const server = new Server([USER.id], () => Date.now())
 const { apps, components, session, answers } = home()
+
+async function zoom(cad) {
+  return cad.inside.evaluate(async () => {
+    const control = window.ocsControl
+    const { document_id, revision, camera_revision } = await control.request({ op: 'state' })
+    const result = await control.request({ op: 'action', name: 'zoom_extents', document_id, revision, request_id: crypto.randomUUID() })
+    const after = await control.request({ op: 'state' })
+    return result.ok && after.revision === revision && after.camera_revision !== camera_revision
+  })
+}
+
+const isDirty = cad => cad.inside.evaluate(async () => {
+  const state = await window.ocsControl.request({ op: 'state' })
+  return state.documents.find(tab => tab.id === state.document_id)?.dirty
+})
+
 const walk = {
   longest: 480000,
   session,
@@ -26,6 +42,17 @@ const walk = {
       p.setDefaultTimeout(20000)
     }
     diagnostics(page)
+    // Register before Home's message listeners. Deliver the real buffer once,
+    // from its originating iframe, after the later edit.
+    await page.addInitScript(() => {
+      if (window !== window.top) return
+      window.addEventListener('message', event => {
+        if (!window.pauseSave || event.data?.source !== 'opencadstudio-embed' || event.data.type !== 'ocs:save') return
+        event.stopImmediatePropagation()
+        window.pauseSave = false
+        window.heldSave = event.data
+      }, true)
+    })
     const net = await answersOf(server, USER.id, page.context())
     const drivePage = p => p.locator('.app-root[data-app="northstar.drive"]')
     const row = (p, name) => drivePage(p).locator('.drive-name').getByText(name, { exact: true })
@@ -55,14 +82,18 @@ const walk = {
       await page.locator('.disk-name input').waitFor()
       await page.locator('.disk-foot button[type="button"]').click()
       await cad.status('cancelled').waitFor()
-      const dirty = await cad.inside.evaluate(async () => {
-        const state = await window.ocsControl.request({ op: 'state' })
-        return state.documents.find(tab => tab.id === state.document_id)?.dirty
-      })
-      check(ext + ' cancelling does not create a file or mark the drawing clean', dirty && !find(name))
+      check(ext + ' cancelling QSAVE does not create a file or mark the drawing clean', await isDirty(cad) && !find(name))
       await cad.shortcut()
+      await page.locator('.disk-name input').waitFor()
+      await page.locator('.disk-foot button[type="button"]').click()
+      await cad.status('cancelled').waitFor()
+      check(ext + ' cancelling Ctrl+S keeps the edit', await isDirty(cad) && !find(name) && hasLine(await cad.query()))
+      await cad.shortcut()
+      await page.locator('.disk-name input').waitFor()
+      check(ext + ' camera moves while the destination is open', await zoom(cad))
       await chooseName(page, name + '.' + format)
       const file = await saved(cad, name, 1)
+      check(ext + ' Drive and the native editor agree after the view changes', await isDirty(cad) === false)
       await page.waitForURL('**/cad/file-' + file.id)
       const first = bytes(file, 1)
       const head = new TextDecoder().decode(first.subarray(0, 128))
@@ -74,11 +105,7 @@ const walk = {
       const one = await cad.query()
       check(ext + ' opens in CAD from the Drive list', one.length === 1 && hasLine(one))
       await cad.run('CIRCLE 4,5 2')
-      await cad.inside.evaluate(async () => {
-        const control = window.ocsControl
-        const { document_id, revision } = await control.request({ op: 'state' })
-        await control.request({ op: 'action', name: 'zoom_extents', document_id, revision, request_id: 'zoom' })
-      })
+      await zoom(cad)
       await cad.status('edited').waitFor()
       await cad.button('save').click()
       const changed = await saved(cad, name, 2)
@@ -133,14 +160,41 @@ const walk = {
       check(ext + ' file picker loads the selected file', (await picked.query()).length === 2)
       await picked.run('LINE 31,33 37,38')
       await picked.status('edited').waitFor()
+      // Pause the actual serialized message, then make a new edit. Only the
+      // older snapshot should reach the copy until the user saves again.
+      await page.evaluate(() => { window.pauseSave = true })
       await picked.button('copy').click()
       const copyName = 'Bản sao riêng ' + ext
       await chooseName(page, copyName)
-      const copy = await saved(picked, copyName, 1)
+      await page.waitForFunction(() => !!window.heldSave)
+      await picked.run('LINE 61,62 67,68')
+      check(ext + ' drawing stays busy until the serialized copy arrives', await picked.status('saving').isVisible())
+      await picked.inside.evaluate(() => {
+        const message = parent.heldSave
+        delete parent.heldSave
+        parent.postMessage(message, window.origin, [message.buffer])
+      })
+      await page.waitForURL(url => url.pathname.startsWith('/cad/file-') && !url.pathname.endsWith(file.id))
+      await picked.status('edited').filter({ hasText: 'Drive đã nhận bản trước' }).waitFor({ timeout: 45000 })
+      const copy = find(copyName)
+      check(ext + ' copy reaches Drive', copy?.head === 1)
       check(ext + ' Save a copy leaves the source unchanged', copy.id !== file.id && find(name).head === 2)
+      check(ext + ' earlier acknowledgement leaves the newer edit dirty', await isDirty(picked) && (await picked.query()).length === 4)
+      const other = (await shell.elsewhere()).page
+      await answersOf(server, USER.id, other.context())
+      await openDrive(other)
+      await row(other, copyName).click()
+      const before = await (await editor(other)).query()
+      check(ext + ' first copy contains just the confirmed snapshot', before.length === 3 &&
+        before.some(e => JSON.stringify(e.end) === '[37,38,0]'))
+      await other.context().close()
+      await picked.shortcut()
+      await saved(picked, copyName, 2)
+      check(ext + ' explicit resave clears the editor flag', await isDirty(picked) === false && find(name).head === 2)
       await picked.button('drive').click()
       await row(page, copyName).click()
-      check(ext + ' copy has its own edits', (await (await editor(page)).query()).length === 3)
+      const after = await (await editor(page)).query()
+      check(ext + ' resaved copy keeps the later edit', after.length === 4 && after.some(e => JSON.stringify(e.end) === '[67,68,0]'))
     }
   },
 }

@@ -18,6 +18,8 @@ Trình duyệt cần hỗ trợ WebAssembly và WebGL 2.
   Nếu Drive báo có phiên bản khác, hãy lưu bản sao rồi so sánh hai tệp.
 - **Đã lưu trên máy, chờ đồng bộ Drive** có nghĩa là trình duyệt đã nhận dữ liệu.
   Đợi **Đã lưu trên Drive** trước khi mở trên máy khác.
+- Nếu thấy **Drive đã nhận bản trước. Còn thay đổi mới cần lưu.**, hãy lưu thêm
+  một lần trước khi đóng bản vẽ. Các nét vẽ thêm trong lúc lưu vẫn ở trong CAD.
 - Mỗi lần chỉ làm việc với một bản vẽ Drive trong CAD. Hãy lưu trước khi chuyển
   ứng dụng ở thanh điều hướng của Home. Bản này chưa tự lưu hoặc đồng soạn.
 - Để giữ nguyên mọi bản ghi của một bản thiết kế cũ, hãy **Lưu bản sao** trước

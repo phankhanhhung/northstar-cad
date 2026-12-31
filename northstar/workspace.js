@@ -11,6 +11,7 @@ const messages = {
   copied: ['Bản sao', 'Copy'],
   unsaved: ['Chưa lưu', 'Unsaved'],
   edited: ['Có thay đổi chưa lưu', 'Unsaved changes'],
+  newer: ['Drive đã nhận bản trước. Còn thay đổi mới cần lưu.', 'Previous version saved on Drive. Save the newer changes.'],
   saving: ['Đang lưu…', 'Saving…'],
   waiting: ['Đã lưu trên máy, chờ đồng bộ Drive', 'Saved locally, waiting for Drive'],
   here: ['Đã lưu trên máy', 'Saved on this device'],
@@ -128,7 +129,9 @@ export function workspace(host, shadow, initialPath, srcdoc) {
       (s.dirty ? 'edited' : !file ? 'unsaved' : file.notTaken ? 'pending' : file.waitingSince != null ? 'waiting' :
         file.store === 'company' ? 'synced' : 'here'))
     status.dataset.state = label
-    status.textContent = t(label)
+    const newer = label === 'edited' && s.savedWhileDirty && file?.store === 'company' &&
+      !file.notTaken && file.waitingSince == null
+    status.textContent = t(newer ? 'newer' : label)
     status.toggleAttribute('data-error', !!s.error || ['pending', 'stale', 'not-found'].includes(label))
     newDwg.disabled = newDxf.disabled = s.busy || host.entitlements.access() !== 'full'
     pick.disabled = s.busy || !disk.pickFile
@@ -161,8 +164,18 @@ export function workspace(host, shadow, initialPath, srcdoc) {
   }
 
   async function opened(s) {
-    const tab = singleDrawing(await state(s))
+    let snapshot = await state(s)
+    const id = singleDrawing(snapshot).id
+    // The first canvas layout initializes the camera. A snapshot taken before
+    // that point can never pass the engine's camera check on acknowledgement.
+    const deadline = performance.now() + 5000
+    while (active(s) && performance.now() < deadline && snapshot.viewport_size?.some(size => size === 0)) {
+      await new Promise(resolve => requestAnimationFrame(resolve))
+      if (!active(s)) return
+      snapshot = await state(s)
+    }
     if (!active(s)) return
+    const tab = singleDrawing(snapshot, id)
     s.tab = tab.id
     s.ready = true
     s.dirty = tab.dirty
@@ -206,20 +219,38 @@ export function workspace(host, shadow, initialPath, srcdoc) {
   function finish(s) {
     clearTimeout(s.timeout)
     s.busy = false
-    s.asCopy = false
+    s.pending = null
     show(s)
+  }
+
+  async function choosePlace(suggested) {
+    const place = await disk.pickPlace(suggested)
+    if (!place) throw Object.assign(new Error('cancelled'), { code: 'cancelled' })
+    return place
   }
 
   async function requestSave(s, asCopy) {
     if (!active(s) || !s.ready || s.busy || (asCopy ? copy : save).disabled) return
     s.error = ''
     s.busy = true
-    s.asCopy = asCopy
     show(s)
     try {
-      singleDrawing(await state(s), s.tab)
+      const d = s.drawing
+      let destination
+      // Save the drawing and view at confirmation time. The native save
+      // snapshot includes the camera and can become stale inside the picker.
+      if (!d.file || asCopy) {
+        singleDrawing(await state(s), s.tab)
+        if (!active(s)) return
+        destination = await choosePlace(d.file ? d.file.name + ' - ' + t('copied') : t('new'))
+        if (!active(s)) return
+      }
+      const snapshot = await state(s)
+      singleDrawing(snapshot, s.tab)
       if (!active(s)) return
-      post(s, 'ocs:request-save', { format: s.drawing.format })
+      if (!destination && d.blocked) throw Object.assign(new Error(d.blocked), { code: d.blocked })
+      s.pending = { destination }
+      post(s, 'ocs:request-save', { format: d.format })
       s.timeout = setTimeout(() => {
         problem(s, null, 'refused')
         finish(s)
@@ -233,7 +264,7 @@ export function workspace(host, shadow, initialPath, srcdoc) {
   async function persist(s, { buffer, format, saveId, name: proposed }) {
     const d = s.drawing
     clearTimeout(s.timeout)
-    const requested = s.busy
+    const requested = s.pending
     s.busy = true
     s.error = ''
     show(s)
@@ -241,20 +272,24 @@ export function workspace(host, shadow, initialPath, srcdoc) {
     try {
       singleDrawing(await state(s), s.tab)
       if (!active(s)) return
-      const changedName = d.file && !requested && proposed !== s.editorName
-      const needCopy = s.asCopy || (d.file && (format !== d.format || changedName))
-      if (!d.file && format !== d.format) throw Object.assign(new Error('invalid'), { code: 'invalid' })
-      let destination
-      if (!d.file || needCopy) {
-        const suggested = changedName ? proposed.replace(/\.(dwg|dxf)$/i, '') :
+      if ((requested || !d.file) && format !== d.format) throw Object.assign(new Error('invalid'), { code: 'invalid' })
+      let destination = requested?.destination
+      // Native QSAVE / Save As already supplied bytes. Never redirect them
+      // to a different drawing or overwrite the original on a format change.
+      if (!requested && (!d.file || format !== d.format || proposed !== s.editorName)) {
+        const suggested = d.file && proposed !== s.editorName ? proposed.replace(/\.(dwg|dxf)$/i, '') :
           (d.file ? d.file.name + ' - ' + t('copied') : t('new'))
-        destination = await disk.pickPlace(suggested)
+        destination = await choosePlace(suggested)
         if (!active(s)) return
-        if (!destination) throw Object.assign(new Error('cancelled'), { code: 'cancelled' })
+        singleDrawing(await state(s), s.tab)
+        if (!active(s)) return
       }
       const file = await d.write(new Uint8Array(buffer), format, destination)
       if (!active(s)) return
       s.editorName = file.name + '.' + format
+      // Only the engine can tell whether this saveId still matches the live
+      // drawing. A Drive acknowledgement alone must never clear the leave guard.
+      s.savedWhileDirty = s.dirty
       post(s, 'ocs:saved', { saveId, ok: true, name: s.editorName })
       if (oldPath !== d.path) navigation.go(d.path, { replace: true })
     } catch (error) {
@@ -287,10 +322,11 @@ export function workspace(host, shadow, initialPath, srcdoc) {
           break
         case 'ocs:dirty':
           s.dirty = message.dirty
+          if (!s.dirty) s.savedWhileDirty = false
           show(s)
           break
         case 'ocs:save':
-          if (!s.ready || s.writing || !(message.buffer instanceof ArrayBuffer)) {
+          if (!s.ready || s.writing || (s.busy && !s.pending) || !(message.buffer instanceof ArrayBuffer)) {
             post(s, 'ocs:saved', { saveId: message.saveId, ok: false, error: t('refused') })
             return
           }

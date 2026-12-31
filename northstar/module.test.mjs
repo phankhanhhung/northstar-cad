@@ -114,6 +114,50 @@ test('renames and a sync acknowledgement do not change the base for editing', as
   assert.deepEqual(writes.map(x => x.revision), [4, 5])
 })
 
+test('early Drive confirmation survives the create and save results at the same revision', async () => {
+  const { host, writes } = fixture()
+  const d = new Drawing(host, '/cad/new-dxf')
+  for (const method of ['create', 'save']) {
+    const write = host.disk[method]
+    host.disk[method] = async (...args) => {
+      const result = await write(...args)
+      const file = { ...result, kind: kinds.dxf, id: 'draw2', waitingSince: 10 }
+      d.observe({ type: 'created', id: file.id, file })
+      d.observe({ type: 'changed', id: file.id, file: { ...file, waitingSince: undefined } })
+      d.observe({ type: 'removed', id: 'unrelated' })
+      return file
+    }
+  }
+  await d.write(dxf, 'dxf', { name: 'Test', place: { store: 'company' } })
+  assert.equal(d.file.waitingSince, undefined)
+  await d.write(dxf, 'dxf')
+  assert.equal(writes[1].revision, 1)
+  assert.equal(d.file.waitingSince, undefined)
+  assert.equal(d.blocked, null)
+})
+
+test('notifications during a save cannot hide a refusal, deletion or conflict', async () => {
+  for (const [change, blocked] of [
+    [{ notTaken: 'no-room' }, null], [{ twoVersions: true }, 'stale'],
+    [{ revision: 6 }, 'stale'], [null, 'not-found'],
+  ]) {
+    const { host, drawing } = fixture()
+    await drawing.open()
+    const save = host.disk.save
+    host.disk.save = async (...args) => {
+      const file = await save(...args)
+      drawing.observe(change ? { type: 'changed', id: file.id, file: { ...file, ...change } }
+        : { type: 'removed', id: file.id })
+      return file
+    }
+    await drawing.write(dwg, 'dwg')
+    assert.equal(drawing.base, 5)
+    assert.equal(drawing.blocked, blocked)
+    assert.equal(drawing.file.notTaken, change?.notTaken)
+    if (blocked) await assert.rejects(drawing.write(dwg, 'dwg'), { code: blocked })
+  }
+})
+
 test('stale or conflicted content can only be kept separately', async () => {
   for (const change of [{ revision: 6 }, { twoVersions: true }]) {
     const { drawing, base, writes } = fixture()
