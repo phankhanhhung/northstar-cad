@@ -16,7 +16,15 @@ async function binary() {
   if (!response.ok) throw new Error('CAD engine HTTP ' + response.status)
   const size = Number(response.headers.get('content-length'))
   let stream = response.body
-  if (size && !response.headers.has('content-encoding')) {
+  // WebKit can terminate the page while a large network stream flows
+  // through the progress transform, gzip decoder and WASM compiler.
+  // Finish reading the compressed response first. Keep the decompressed
+  // module streaming, without allocating a second full-size ArrayBuffer.
+  const webkit = /AppleWebKit\//.test(navigator.userAgent) && !/(?:Chrome|Chromium|Edg)\//.test(navigator.userAgent)
+  if (webkit) {
+    progress.removeAttribute('value')
+    stream = (await response.blob()).stream()
+  } else if (size && !response.headers.has('content-encoding')) {
     let loaded = 0
     stream = stream.pipeThrough(new TransformStream({
       transform(chunk, controller) {
