@@ -1,7 +1,7 @@
 {
   "name": "northstar-cad",
   "private": true,
-  "version": "0.1.4",
+  "version": "0.1.5",
   "type": "module",
   "northstar": {
     "app": "northstar.cad",
@@ -9,6 +9,7 @@
     "built": "app.js"
   },
   "scripts": {
+    "build:dual": "python northstar/build.py --dual",
     "build:remote": "python northstar/build.py",
     "build": "npm run build:remote",
     "dev": "python northstar/serve.py",

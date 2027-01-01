@@ -5,6 +5,12 @@ Quyền truy cập từng tệp và thư mục do Drive kiểm soát.
 Bản đầu dùng trình soạn thảo web của [Open CAD Studio v2026.53](https://github.com/HakanSeven12/OpenCADStudio/releases/tag/v2026.53).
 Trình duyệt cần hỗ trợ WebAssembly và WebGL 2.
 
+## Thử nghiệm Memory64 cục bộ
+
+Sau khi dựng gói WASM32 thông thường, chạy `npm run build:dual -- NORTHSTAR_ROOT NEW_OUTPUT`. Dùng đường dẫn tuyệt đối tới NorthStar có `scripts/wasm/graphics-build.py` và thư mục đích mới bên ngoài hai repo. Cần Python 3.12+, nightly có rust-src, cache Cargo đủ phụ thuộc đã khóa, Iced đúng phiên bản và WASI SDK. Trỏ `WASM_BINDGEN` đến CLI 0.2.130 cho lần dựng WASM64.
+
+Gói `NEW_OUTPUT/pair` dùng cùng kiến trúc cho ứng dụng và Worker, giữ riêng gói 32 đã xác minh. Có thể thêm `--pair-only DIST32 DIST64` khi đã có hai gói để kiểm tra và ghép lại. Lệnh này giữ nguyên `dist-remote` và không phát hành.
+
 ## Dùng với Drive
 
 - Trong Drive, chọn **Mới** rồi chọn **Bản vẽ DWG mới** hoặc **Bản vẽ DXF mới**.

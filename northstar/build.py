@@ -3,6 +3,8 @@ import gzip
 import hashlib
 import json
 import shutil
+import subprocess
+import sys
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -56,12 +58,12 @@ def embed_location(engine):
     glue.write_text(code.replace(getter, embedded), encoding="utf-8")
 
 
-def pack_wasm(engine):
+def pack_wasm(engine, *, compresslevel=5):
     # Wrangler limits a single upload to 300 MiB. Keep the cached build intact.
     wasm = engine / "OpenCADStudio_bg.wasm"
     packed = engine / "OpenCADStudio_bg.wasm.gz"
     with wasm.open("rb") as src, packed.open("wb") as dest:
-        with gzip.GzipFile(filename="", fileobj=dest, mode="wb", compresslevel=5, mtime=0) as compressed:
+        with gzip.GzipFile(filename="", fileobj=dest, mode="wb", compresslevel=compresslevel, mtime=0) as compressed:
             shutil.copyfileobj(src, compressed)
     if packed.stat().st_size > 300 * 1024 * 1024:
         raise ValueError("CAD engine exceeds the single upload limit")
@@ -123,4 +125,11 @@ def build():
 
 
 if __name__ == "__main__":
-    build()
+    if sys.argv[1:2] == ["--dual"]:
+        if len(sys.argv) < 4:
+            sys.exit("npm run build:dual -- NORTHSTAR_ROOT NEW_OUTPUT [--pair-only DIST32 DIST64]")
+        # Keep the release path and the current dist-remote intact.
+        tool = Path(sys.argv[2]).resolve() / "scripts/wasm/graphics-build.py"
+        subprocess.run([sys.executable, tool, "cad", ROOT, *sys.argv[3:]], check=True)
+    else:
+        build()
