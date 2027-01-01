@@ -1,0 +1,425 @@
+--- a/crates/ocs_io/src/io/web_drop.rs
++++ b/crates/ocs_io/src/io/web_drop.rs
+@@ -148,6 +148,11 @@
+         return;
+     }
+     let _ = enqueue_open(name, bytes.to_vec());
++}
++
++pub fn has_pending_drop() -> bool {
++    !lock_queue().is_empty()
++        || !DROPPED_IMAGES.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+ }
+ 
+ /// Pop the oldest dropped file that the poll has not started opening yet.
+--- a/crates/ocs_io/src/io/host_bridge.rs
++++ b/crates/ocs_io/src/io/host_bridge.rs
+@@ -298,6 +298,10 @@
+         });
+     }
+ 
++    pub fn has_pending_command() -> bool {
++        !COMMAND_QUEUE.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
++    }
++
+     pub fn take_command() -> Option<HostCommand> {
+         COMMAND_QUEUE
+             .lock()
+--- a/crates/ocs_model/src/media/image_source.rs
++++ b/crates/ocs_model/src/media/image_source.rs
+@@ -1021,6 +1021,11 @@
+         FLAG.get_or_init(|| Mutex::new(false))
+     }
+ 
++    pub fn has_pending_fetch() -> bool {
++        !outcomes().lock().unwrap_or_else(|e| e.into_inner()).is_empty()
++            || *overflowed().lock().unwrap_or_else(|e| e.into_inner())
++    }
++
+     /// Consume the dropped-outcome flag (see [`overflowed`]).
+     pub fn take_overflowed() -> bool {
+         let mut flag = overflowed()
+@@ -1209,7 +1214,7 @@
+ 
+ #[cfg(target_arch = "wasm32")]
+ pub use web_fetch::{
+-    take_outcome as take_remote_fetch_outcome, take_overflowed, RemoteFetchError,
++    has_pending_fetch, take_outcome as take_remote_fetch_outcome, take_overflowed, RemoteFetchError,
+     RemoteFetchOutcome,
+ };
+ // The capped streaming reader itself, shared with the `?file=` deep-link
+--- a/crates/ocs_text/src/web_font.rs
++++ b/crates/ocs_text/src/web_font.rs
+@@ -312,6 +312,10 @@
+         }
+     }
+ 
++    pub fn has_pending() -> bool {
++        !store().lock().unwrap().pending.is_empty()
++    }
++
+     /// Drain the scripts awaiting a fetch.
+     pub fn take_pending() -> Vec<Script> {
+         std::mem::take(&mut store().lock().unwrap().pending)
+@@ -405,7 +409,7 @@
+ pub use imp::{fetch, insert, loaded, take_pending};
+ // `request` only has a caller in the wasm font-fallback path.
+ #[cfg(target_arch = "wasm32")]
+-pub use imp::request;
++pub use imp::{has_pending, request};
+ 
+ #[cfg(test)]
+ mod tests {
+--- a/src/app/control/mod.rs
++++ b/src/app/control/mod.rs
+@@ -74,6 +74,11 @@
+     std::sync::Mutex::new(VecDeque::new());
+ #[cfg(target_arch = "wasm32")]
+ static WEB_TICKET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
++
++#[cfg(target_arch = "wasm32")]
++pub(super) fn web_pending() -> bool {
++    !WEB_QUEUE.lock().unwrap().is_empty()
++}
+ 
+ #[cfg(target_arch = "wasm32")]
+ fn web_store(id: String, value: Value) {
+--- a/src/app/view/mod.rs
++++ b/src/app/view/mod.rs
+@@ -436,7 +436,41 @@
+ 
+ #[cfg(target_arch = "wasm32")]
+ pub(in crate::app) fn every(period: std::time::Duration) -> Subscription<()> {
+-    Subscription::run_with(period, |period| {
++    web_interval(period, WebPoll::Always)
++}
++
++#[cfg(target_arch = "wasm32")]
++#[derive(Clone, Copy, Hash)]
++enum WebPoll {
++    Always,
++    Control,
++    Fonts,
++}
++
++#[cfg(target_arch = "wasm32")]
++impl WebPoll {
++    // Peek only. PollWebControl and PollWebFonts remain the sole consumers.
++    // A regular interval must never be deduplicated with a guarded one.
++    fn due(self) -> bool {
++        use crate::io::{host_bridge, web_drop};
++        use crate::scene::model::image_model;
++        match self {
++            Self::Always => true,
++            Self::Fonts => !host_bridge::is_embed_mode() || crate::scene::text::web_font::has_pending(),
++            Self::Control => {
++                super::control::web_pending()
++                    || host_bridge::has_pending_command()
++                    || web_drop::has_pending_drop()
++                    || image_model::has_pending_fetch()
++                    || !image_model::refusal_notes().lock().unwrap_or_else(|e| e.into_inner()).is_empty()
++            }
++        }
++    }
++}
++
++#[cfg(target_arch = "wasm32")]
++fn web_interval(period: std::time::Duration, poll: WebPoll) -> Subscription<()> {
++    Subscription::run_with((period, poll), |&(period, poll)| {
+         use iced::futures::StreamExt;
+         use wasm_bindgen::{closure::Closure, JsCast};
+ 
+@@ -454,7 +488,9 @@
+ 
+         let (sender, ticks) = iced::futures::channel::mpsc::unbounded();
+         let tick = Closure::<dyn FnMut()>::new(move || {
+-            let _ = sender.unbounded_send(());
++            if poll.due() {
++                let _ = sender.unbounded_send(());
++            }
+         });
+         let millis = i32::try_from(period.as_millis()).unwrap_or(i32::MAX);
+         let id = web_sys::window().and_then(|window| {
+@@ -5609,7 +5645,8 @@
+         // pending. Native has system fonts, so no polling. (#141)
+         #[cfg(target_arch = "wasm32")]
+         let web_fonts =
+-            every(std::time::Duration::from_millis(300)).map(|_| Message::Platform(PlatformMsg::PollWebFonts));
++            web_interval(std::time::Duration::from_millis(300), WebPoll::Fonts)
++                .map(|_| Message::Platform(PlatformMsg::PollWebFonts));
+         #[cfg(not(target_arch = "wasm32"))]
+         let web_fonts = Subscription::none();
+         // Periodic autosave (SAVETIME): a `.sv$` recovery copy beside the file
+@@ -5716,7 +5753,7 @@
+             super::control::http_bridge::subscribe().map(|v0| Message::Control(ControlMsg::Request(v0))),
+         ]);
+         #[cfg(target_arch = "wasm32")]
+-        let control = every(std::time::Duration::from_millis(50))
++        let control = web_interval(std::time::Duration::from_millis(16), WebPoll::Control)
+             .map(|_| Message::Platform(PlatformMsg::PollWebControl));
+         // The ends of the point cloud reads that the drawing starts (the
+         // web build reads in place).
+--- a/crates/ocs_render/src/scene/pipeline/wire_gpu.rs
++++ b/crates/ocs_render/src/scene/pipeline/wire_gpu.rs
+@@ -958,6 +958,17 @@
+     color: [f32; 4],
+     draw_depth: f32,
+ ) -> Vec<PackedWireInstance> {
++    let mut instances = Vec::with_capacity(wire.points.len().saturating_sub(1));
++    append_wire_packed(&mut instances, wire, color, draw_depth);
++    instances
++}
++
++pub(super) fn append_wire_packed(
++    instances: &mut Vec<PackedWireInstance>,
++    wire: &WireModel,
++    color: [f32; 4],
++    draw_depth: f32,
++) {
+     let (color, bg_rule) = bg_rule_of(wire, color);
+     let color_u8 = pack_color(color);
+     let pattern = wire.pattern();
+@@ -970,7 +981,7 @@
+     let n = wire.points.len();
+     let seg_count = n.saturating_sub(1);
+     if seg_count == 0 {
+-        return Vec::new();
++        return;
+     }
+     let pattern_length = wire.pattern_length();
+     let has_pattern = pattern_length > 1e-6;
+@@ -990,7 +1001,6 @@
+             -1.0
+         }
+     };
+-    let mut instances: Vec<PackedWireInstance> = Vec::with_capacity(seg_count);
+     for i in 0..seg_count {
+         let a = wire.points[i];
+         let b = wire.points[i + 1];
+@@ -1035,7 +1045,6 @@
+             marker_normal_scale,
+         });
+     }
+-    instances
+ }
+ 
+ /// The colour to upload and its background rule: `1` adapts it to the
+--- a/crates/ocs_render/src/scene/pipeline/mod.rs
++++ b/crates/ocs_render/src/scene/pipeline/mod.rs
+@@ -671,6 +671,7 @@
+     shadow_pipeline: wgpu::RenderPipeline,
+     shadow_plain_pipeline: wgpu::RenderPipeline,
+     wire_pipeline: wgpu::RenderPipeline,
++    wire_quad_indices: wgpu::Buffer,
+     /// `wire_pipeline` for the see-through lines, drawn after the text.
+     wire_see_through_pipeline: wgpu::RenderPipeline,
+     /// `wire_pipeline` for the selection pass: [`SELECTION_PULL`].
+@@ -4506,7 +4507,18 @@
+                 pass.set_pipeline(if use_black { &self.wire_black_pipeline } else { wires });
+                 black_active = use_black;
+             }
+-            draw_wire(pass, wire);
++            // Reuse the repeated corners in the two triangles of a wire.
++            // Small overlays keep the cheaper non-indexed draw.
++            if wire.instance_count >= 4096 {
++                if let Some(constants) = &wire.const_bind_group {
++                    pass.set_bind_group(1, constants.as_ref(), &[]);
++                }
++                pass.set_vertex_buffer(0, wire.instance_buffer.slice(..));
++                pass.set_index_buffer(self.wire_quad_indices.slice(..), wgpu::IndexFormat::Uint16);
++                pass.draw_indexed(0..6, 0, wire.first_instance..wire.first_instance + wire.instance_count);
++            } else {
++                draw_wire(pass, wire);
++            }
+         }
+         if !see_through {
+             self.points.draw(pass, &self.point_pipeline);
+--- a/crates/ocs_render/src/scene/pipeline/builder.rs
++++ b/crates/ocs_render/src/scene/pipeline/builder.rs
+@@ -2312,6 +2312,12 @@
+             shadow_pipeline,
+             shadow_plain_pipeline,
+             wire_pipeline,
++            // Both wire vertex shaders map 3 to the same corner as 0 and
++            // 4 to the same corner as 2. Keep the diagonal and winding.
++            wire_quad_indices: gpu_upload::alloc_with_prefix(
++                device, queue, "wire.quad.indices", 12,
++                &[0_u16, 1, 2, 0, 2, 5], wgpu::BufferUsages::INDEX,
++            ),
+             wire_see_through_pipeline,
+             wire_selection_pipeline,
+             point_glyph_bgl,
+--- a/crates/ocs_render/src/scene/view/render.rs
++++ b/crates/ocs_render/src/scene/view/render.rs
+@@ -1769,15 +1769,16 @@
+                 let _t0 = iced::time::Instant::now();
+                 let mut _patched = false;
+                 // Storage arenas preserve the existing per-slot fast path.
+-                // Packed arenas start only after the first edit (cold-open keeps
+-                // the exact-sized shared buffer), and one slot owns each shared
+-                // content id so split panes do not duplicate 1.5× headroom.
++                // For large single views, pack once at open so the first grip
++                // can patch a single slab. Split panes still share the initial
++                // exact-sized buffer. Plotting and small drawings stay lazy.
++                let dense_view = !headless && self.viewports.len() == 1 && arena_wires.len() >= 100_000;
+                 let packed_arena_owner = self.viewports[..i]
+                     .iter()
+                     .all(|other| arena_content_of(other) != arena_content);
+                 let use_wire_arena = crate::scene::wire_gpu_patch_enabled()
+                     && (inner.wire_const_bgl.is_some()
+-                        || ((arena_patch.is_some() || inner.wire_arena_id != u64::MAX)
++                        || ((dense_view || arena_patch.is_some() || inner.wire_arena_id != u64::MAX)
+                             && packed_arena_owner));
+                 if use_wire_arena {
+                     use crate::scene::pipeline::wire_arena::{
+--- a/crates/ocs_render/src/scene/pipeline/wire_arena.rs
++++ b/crates/ocs_render/src/scene/pipeline/wire_arena.rs
+@@ -1960,20 +1960,44 @@
+         && slab.inst_off + new_inst_len <= inst_cap
+ }
+ 
++// Only the synchronous allocation of a dense, retained wire arena is
++// eligible for the WebGL usage hint. Staging buffers, text and other
++// vertex data continue to use wgpu's default regardless of their size.
++#[cfg(target_arch = "wasm32")]
++std::thread_local! {
++    static WIRE_BUFFER_BYTES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
++}
++
++#[cfg(target_arch = "wasm32")]
++#[wasm_bindgen::prelude::wasm_bindgen]
++pub fn northstar_wire_buffer_bytes() -> u32 {
++    WIRE_BUFFER_BYTES.get()
++}
++
+ fn alloc_packed_initialized(
+     device: &wgpu::Device,
+     queue: &wgpu::Queue,
+     cap: u64,
+     data: &[PackedWireInstance],
+ ) -> wgpu::Buffer {
+-    super::gpu_upload::alloc_with_prefix(
++    let size = cap * std::mem::size_of::<PackedWireInstance>() as u64;
++    #[cfg(target_arch = "wasm32")]
++    let previous = WIRE_BUFFER_BYTES.replace(if data.len() >= 100_000 {
++        u32::try_from(size).unwrap_or(0)
++    } else {
++        0
++    });
++    let buffer = super::gpu_upload::alloc_with_prefix(
+         device,
+         queue,
+         "wire_arena.packed.ibuf",
+-        cap * std::mem::size_of::<PackedWireInstance>() as u64,
++        size,
+         data,
+         wgpu::BufferUsages::VERTEX,
+-    )
++    );
++    #[cfg(target_arch = "wasm32")]
++    WIRE_BUFFER_BYTES.set(previous);
++    buffer
+ }
+ 
+ /// One entity slab as the camera cull sees it: its instance range and the
+@@ -2223,64 +2247,33 @@
+             return None;
+         }
+ 
+-        struct PackedSlab {
+-            handle: Handle,
+-            base_depth: f32,
+-            bounds: RunBounds,
+-            instances: Vec<PackedWireInstance>,
+-        }
+-
+-        use crate::par::prelude::*;
+-        let packed: Vec<PackedSlab> = ranges
+-            .par_iter()
+-            .map(|&(handle, start, end)| {
+-                let run = &wires[start..end];
+-                let base_depth = if mesh_edge {
+-                    0.0
+-                } else {
+-                    depth_map.get(&handle.value()).map_or(0.0, |depth| depth[0])
+-                };
+-                let mut instances = Vec::with_capacity(
+-                    run.iter()
+-                        .map(|wire| wire.points.len().saturating_sub(1))
+-                        .sum(),
+-                );
+-                for &wire in run {
+-                    let draw_depth = if mesh_edge {
+-                        0.0
+-                    } else {
+-                        wire_draw_depth(wire, depth_map)
+-                    };
+-                    instances.extend(emit_wire_packed(wire, wire.color, draw_depth));
+-                }
+-                PackedSlab {
+-                    handle,
+-                    base_depth,
+-                    bounds: run_bounds(run),
+-                    instances,
+-                }
+-            })
+-            .collect();
+-
+-        let inst_count: usize = packed.iter().map(|slab| slab.instances.len()).sum();
+-        if inst_count as u64 > packed_limit {
+-            return None;
+-        }
+-        let mut instances = Vec::with_capacity(inst_count);
+-        let mut slabs = FxHashMap::with_capacity_and_hasher(packed.len(), Default::default());
+-        for mut packed_slab in packed {
+-            let inst_off = instances.len() as u32;
+-            let inst_len = packed_slab.instances.len() as u32;
+-            instances.append(&mut packed_slab.instances);
++        // The web build is single-threaded. Write directly into the upload
++        // buffer in handle order instead of holding one Vec per handle and
++        // another per wire. Remember actual lengths, since non-finite
++        // segments are skipped by the same encoder as an incremental edit.
++        let mut instances = Vec::with_capacity(max_instances);
++        let mut slabs = FxHashMap::with_capacity_and_hasher(ranges.len(), Default::default());
++        for (handle, start, end) in ranges {
++            let run = &wires[start..end];
++            let base_depth = if mesh_edge {
++                0.0
++            } else {
++                depth_map.get(&handle.value()).map_or(0.0, |depth| depth[0])
++            };
++            let offset = instances.len();
++            for &wire in run {
++                let depth = if mesh_edge { 0.0 } else { wire_draw_depth(wire, depth_map) };
++                super::wire_gpu::append_wire_packed(&mut instances, wire, wire.color, depth);
++            }
+             slabs.insert(
+-                packed_slab.handle,
++                handle,
+                 Slab {
+-                    inst_off,
+-                    inst_len,
++                    inst_off: offset as u32,
++                    inst_len: (instances.len() - offset) as u32,
+                     const_off: 0,
+                     const_len: 0,
+-                    bounds: packed_slab.bounds,
+-                    base_depth: packed_slab.base_depth,
++                    bounds: run_bounds(run),
++                    base_depth,
+                     content: 0,
+                     geometry: 0,
+                 },
+@@ -2288,7 +2281,11 @@
+         }
+ 
+         let inst_tail = instances.len() as u32;
+-        let inst_cap = ((inst_tail as u64 * HEADROOM_NUM / HEADROOM_DEN)
++        // A large packed web drawing should not reserve half a drawing
++        // for potential additions. Slab exhaustion retains the full rebuild.
++        let extra = (inst_tail as u64 * (HEADROOM_NUM - HEADROOM_DEN) / HEADROOM_DEN)
++            .min(16_384);
++        let inst_cap = ((inst_tail as u64 + extra)
+             .max(MIN_INST_CAP)
+             .min(packed_limit)) as u32;
+         let inst_buf = alloc_packed_initialized(device, queue, inst_cap as u64, &instances);

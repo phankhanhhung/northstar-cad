@@ -62,7 +62,7 @@ và Clang có hỗ trợ wasm32. Trên Windows có thể đặt `CC_wasm32_unkno
 và `AR_wasm32_unknown_unknown` tới `clang.exe` và `llvm-ar.exe` của WASI SDK.
 
 `northstar/engine.py` trích xuất đúng commit đã ghim vào thư mục tạm, áp dụng
-[`keep-dimension-blocks.patch`](keep-dimension-blocks.patch) và biên dịch ứng dụng
+[`keep-dimension-blocks.patch`](keep-dimension-blocks.patch) và [`web-frames.patch`](web-frames.patch), rồi biên dịch ứng dụng
 bằng `cargo build --locked`. Phần chuẩn bị hình kích thước chạy trước khi chuyển
 bản vẽ cho worker. Chỉ các khối vừa bị thay thế trong bước này và không còn ai
 tham chiếu mới có thể bị loại. Worker và tài nguyên tĩnh đến từ ZIP cùng phiên bản
@@ -78,6 +78,32 @@ Gói WASM trong `dist/northstar-cache` được lưu theo commit, nội dung b�
 và phiên bản wasm-bindgen. Mỗi lần đóng gói đều kiểm tra lại SHA-256 của từng
 tệp đã tạo. Khi nâng engine, cập nhật `northstar/build.py`, `northstar/engine.py`
 và nhãn trong `northstar/app.js`, rồi kiểm tra lại bản vá với mã nguồn mới.
+
+### Hàng đợi giao diện web
+
+Trước khi đánh thức giao diện, bộ hẹn giờ kiểm tra các hàng đợi điều khiển,
+lệnh của Home, tệp kéo thả, ảnh tải xong và lỗi giải mã. Chỉ bộ xử lý cũ
+lấy phần tử khỏi hàng đợi. Khoảng kiểm tra điều khiển là 16 ms. Nhịp phông
+vẫn là 300 ms và giữ nguyên cơ chế tự lưu của phiên độc lập. Cả hai bản vá
+đều tham gia tính khóa bộ nhớ đệm của engine.
+
+Khi dựng bản web từ mã nguồn đã ghim, CAD ghi các đoạn vào một vùng nhớ
+liên tục theo thứ tự đối tượng. Độ dài tính từ những đoạn thực ghi, kể cả
+khi có tọa độ không hợp lệ bị bỏ qua. Khung nhìn đơn có từ 100.000 nét
+dựng sẵn vùng dữ liệu có thể sửa từng đối tượng ngay lúc mở. Vùng đệm
+WebGL dự trữ tối đa 16.384 đoạn và vẫn có thể dựng lại khi cần.
+
+Với bộ đệm nét giữ lại từ 100.000 đoạn, Rust báo số byte trong lúc
+cấp phát. `build.py` chèn `wire-buffer.js` vào mã liên kết của ứng dụng.
+Chỉ khi đích, kiểu cấp phát và kích thước trùng khớp, WebGL nhận gợi ý
+`STATIC_COPY` cho bộ đệm được nạp bằng lệnh sao chép. Giữ nguyên chiều dài
+và cách ghi từng đoạn. Nếu thiếu hàm báo kích thước hoặc khác quy ước
+đệm của WGPU, mã liên kết giữ gợi ý mặc định. Không sửa prototype WebGL.
+
+Các lô từ 4.096 đoạn dùng chung bộ chỉ số `0, 1, 2, 0, 2, 5` để tái sử
+dụng hai đỉnh trùng nhau. Khi cập nhật nguồn cần kiểm tra lại quy ước đỉnh
+của `wire.wgsl` và `wire_indexed.wgsl`, rồi so ảnh trước và sau khi cuộn,
+kéo bản vẽ, kéo điểm điều khiển, hoàn tác và làm lại.
 
 ## Kiểm tra
 

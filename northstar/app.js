@@ -24,15 +24,15 @@ function editor(vi, drive = false) {
 <body>
   <div id="ifc-placement" role="status"></div>
   <div id="loading" role="status">
-    <img src="logo.svg" width="68" height="68" alt="">
+    <img src="${base}logo.svg" width="68" height="68" alt="">
     <strong>CAD</strong>
     <small>Open CAD Studio · v2026.53</small>
     <progress max="100" aria-label="${vi ? 'Đang tải' : 'Loading'}"></progress>
     <span>${drive ? (vi ? 'Đang mở bản vẽ…' : 'Opening drawing…') :
     (vi ? 'Bản vẽ được lưu trên máy của bạn.' : 'Drawings are saved on your device.')}</span>
   </div>
-  <script defer src="ocs-control.js"></script>
-  <script type="module" src="boot.js"></script>
+  <script defer src="${base}ocs-control.js"></script>
+  <script type="module" src="${base}boot.js"></script>
 </body>
 </html>`
 }

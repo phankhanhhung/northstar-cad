@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
-PATCH = Path(__file__).with_name("keep-dimension-blocks.patch")
+PATCHES = tuple(Path(__file__).with_name(name) for name in ("keep-dimension-blocks.patch", "web-frames.patch"))
 BINDGEN = "0.2.108"
 TARGET = "wasm32-unknown-unknown"
 
@@ -20,18 +20,18 @@ def run(*args, cwd=ROOT, **kwargs):
 
 
 def prepare(commit, folder):
-    # The fork includes newer upstream changes. Only apply the reviewed fix
+    # The fork includes newer upstream changes. Only apply the packaged patches
     # to the release, without checking out another branch or touching its index.
     with (folder.parent / "source.tar").open("w+b") as stream:
         run("git", "archive", "--format=tar", commit, stdout=stream)
         stream.seek(0)
         with tarfile.open(fileobj=stream) as archive:
             archive.extractall(folder, filter="data")
-    run("git", "apply", "--no-index", "--directory=" + folder.relative_to(ROOT).as_posix(), PATCH)
+    run("git", "apply", "--no-index", "--directory=" + folder.relative_to(ROOT).as_posix(), *PATCHES)
 
 
 def cache_path(commit):
-    key = hashlib.sha256(commit.encode() + PATCH.read_bytes() + Path(__file__).read_bytes()).hexdigest()
+    key = hashlib.sha256(commit.encode() + b"".join(p.read_bytes() for p in PATCHES) + Path(__file__).read_bytes()).hexdigest()
     return DIST / "northstar-cache" / ("engine-" + key)
 
 

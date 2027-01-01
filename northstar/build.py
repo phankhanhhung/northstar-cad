@@ -55,7 +55,18 @@ def embed_location(engine):
                 && document.documentElement.hasAttribute('data-drive')
                 && new URL(import.meta.url).origin === globalThis.origin
                 ? new URL('./?embed=1&automation=1', import.meta.url) : arg0.location;"""
-    glue.write_text(code.replace(getter, embedded), encoding="utf-8")
+    code = code.replace(getter, embedded)
+    # The generated WebGL bindings receive only size, target and usage. Ask
+    # Rust which allocation is in progress instead of guessing from size.
+    if "export function northstar_wire_buffer_bytes(" in code:
+        allocate = "arg0.bufferData(arg1 >>> 0, arg2, arg3 >>> 0);"
+        if code.count(allocate) != 4:
+            raise ValueError("Review wasm-bindgen bufferData bindings before updating CAD")
+        helper = Path(__file__).with_name("wire-buffer.js").read_text(encoding="utf-8")
+        code = code.replace(allocate, "arg0.bufferData(arg1 >>> 0, arg2, "
+                            "cadWireBufferUsage(arg0, arg1 >>> 0, arg2, arg3 >>> 0, wasm));")
+        code += "\n" + helper
+    glue.write_text(code, encoding="utf-8")
 
 
 def pack_wasm(engine, *, compresslevel=5):
@@ -115,7 +126,7 @@ def build():
     (engine / "SOURCE.txt").write_text(
         f"Open CAD Studio v{VERSION}\n{UPSTREAM}/tree/{SOURCE}\n"
         f"{UPSTREAM}/releases/tag/v{VERSION}\nGPL-3.0-or-later. See LICENSE.txt and THIRD_PARTY.txt.\n"
-        "NorthStar CAD rebuilds the application with keep-dimension-blocks.patch.\n"
+        "NorthStar CAD rebuilds the application with keep-dimension-blocks.patch and web-frames.patch.\n"
         "The worker and static assets are from the verified release.\n"
         "NorthStar adds Drive integration, a custom loader and an embedded location binding.\n"
         "https://github.com/phankhanhhung/northstar-cad/tree/feat/northstar-cad/northstar\n"

@@ -2,9 +2,31 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import cad from './app.js'
+import { cadWireBufferUsage } from './wire-buffer.js'
 import { Drawing, kinds, pathFor, routeFor } from './drive.js'
 
 const read = path => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'))
+
+test('only marked retained wire allocations receive the WebGL2 copy hint', () => {
+  const gl = { ARRAY_BUFFER: 34962, DYNAMIC_DRAW: 35048, STATIC_COPY: 35046 }
+  const bytes = 88818048
+  const engine = { northstar_wire_buffer_bytes: () => bytes }
+  const hint = (size, target = gl.ARRAY_BUFFER, usage = gl.DYNAMIC_DRAW, source = engine) =>
+    cadWireBufferUsage(gl, target, size, usage, source)
+  assert.equal(hint(bytes), gl.STATIC_COPY)
+  assert.equal(hint(bytes + 4), gl.STATIC_COPY)
+  assert.equal(hint(bytes + 8), gl.DYNAMIC_DRAW)
+  assert.equal(hint(bytes, 34963), gl.DYNAMIC_DRAW)
+  assert.equal(hint(bytes, gl.ARRAY_BUFFER, 35044), 35044)
+  assert.equal(hint(bytes, gl.ARRAY_BUFFER, gl.DYNAMIC_DRAW, {}), gl.DYNAMIC_DRAW)
+  engine.northstar_wire_buffer_bytes = () => 0
+  assert.equal(hint(bytes), gl.DYNAMIC_DRAW)
+  engine.northstar_wire_buffer_bytes = () => { throw Error('unnecessary WASM call') }
+  assert.equal(hint(4096), gl.DYNAMIC_DRAW)
+  assert.equal(hint(new Uint8Array(16)), gl.DYNAMIC_DRAW)
+  assert.equal(cadWireBufferUsage({ ...gl, STATIC_COPY: undefined }, gl.ARRAY_BUFFER,
+    bytes, gl.DYNAMIC_DRAW, engine), gl.DYNAMIC_DRAW)
+})
 
 test('Drive registers separate native file kinds and routes with no manager access', () => {
   const manifest = read('../manifest.json')
@@ -51,7 +73,10 @@ test('full access starts a local editor and releasing the host removes it', t =>
   assert.equal(editor.title, 'CAD')
   assert.match(editor.srcdoc, /<html lang="vi">/)
   assert.ok(editor.srcdoc.includes(new URL('./engine/', import.meta.url).href))
-  assert.match(editor.srcdoc, /src="boot\.js"/)
+  for (const asset of ['boot.js', 'ocs-control.js', 'logo.svg']) {
+    const source = new URL('./engine/' + asset, import.meta.url).href
+    assert.ok(editor.srcdoc.includes('src="' + source + '"'), 'absolute editor resource ' + asset)
+  }
   controller.abort()
   assert.equal(children.length, 0)
   module.unmount()
