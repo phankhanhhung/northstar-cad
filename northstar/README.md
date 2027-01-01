@@ -87,6 +87,17 @@ lấy phần tử khỏi hàng đợi. Khoảng kiểm tra điều khiển là 1
 vẫn là 300 ms và giữ nguyên cơ chế tự lưu của phiên độc lập. Cả hai bản vá
 đều tham gia tính khóa bộ nhớ đệm của engine.
 
+Khi phóng to hoặc thu nhỏ, các sự kiện đầu vào vẫn cập nhật camera ngay.
+Trên web, mỗi thay đổi camera đặt lại bộ hẹn giờ cho lượt vẽ sau khi dừng
+theo `Scene::NAV_SETTLE_MS`. Việc tô sáng dưới con trỏ đứng yên dùng mốc
+`HOVER_DWELL_MS` của CAD. Một thông báo cũ đến sau lần đổi camera tiếp
+theo phải chờ đủ thời gian mới được dò đối tượng. Khi rê chuột hoặc đang
+dùng lệnh chọn, CAD vẫn kiểm tra con trỏ theo lịch tương tác bình thường.
+
+Trong NorthStar, `scripts/render/graphics/cad-zoom.mjs` kiểm tra camera,
+tô sáng và chọn nét sau khi cuộn. Xem thêm chế độ `GRAPHICS_CAD_COMPARE_ROOT`
+trong `scripts/render/graphics/README.md` để đo xen kẽ hai bản dựng.
+
 Khi dựng bản web từ mã nguồn đã ghim, CAD ghi các đoạn vào một vùng nhớ
 liên tục theo thứ tự đối tượng. Độ dài tính từ những đoạn thực ghi, kể cả
 khi có tọa độ không hợp lệ bị bỏ qua. Khung nhìn đơn có từ 100.000 nét
@@ -99,6 +110,14 @@ Chỉ khi đích, kiểu cấp phát và kích thước trùng khớp, WebGL nh�
 `STATIC_COPY` cho bộ đệm được nạp bằng lệnh sao chép. Giữ nguyên chiều dài
 và cách ghi từng đoạn. Nếu thiếu hàm báo kích thước hoặc khác quy ước
 đệm của WGPU, mã liên kết giữ gợi ý mặc định. Không sửa prototype WebGL.
+
+Với ít nhất 100.000 vùng nét có dữ liệu, chỉ mục trên web chia mỗi nhóm
+256 vùng thành các nhóm nhỏ 16 vùng. Khi nhóm lớn cắt mép khung nhìn,
+chỉ các nhóm nhỏ còn cắt mép mới cần kiểm tra từng vùng. Các nhóm
+nằm trọn trong khung giữ thứ tự vẽ và các khoảng trống giữa những dải
+nét. Chỉ mục phụ được dựng và hủy cùng chỉ mục chính. Khi cập nhật
+nguồn, so sánh kết quả của `WireCullIndex::visible` với `visible_wire_ranges`,
+kể cả ở ngưỡng 100.000, nhóm cuối thiếu phần tử và biên không hữu hạn.
 
 Các lô từ 4.096 đoạn dùng chung bộ chỉ số `0, 1, 2, 0, 2, 5` để tái sử
 dụng hai đỉnh trùng nhau. Khi cập nhật nguồn cần kiểm tra lại quy ước đỉnh

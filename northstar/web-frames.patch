@@ -84,9 +84,31 @@
  
  #[cfg(target_arch = "wasm32")]
  fn web_store(id: String, value: Value) {
+--- a/src/app/mod.rs
++++ b/src/app/mod.rs
+@@ -1797,6 +1797,10 @@
+     /// `HOVER_DWELL_MS`. Skipping the pick mid-stroke avoids the per-frame
+     /// O(N) wire+hatch+mesh sweep that froze the cursor on large drawings.
+     hover_dwell: Option<HoverDwell>,
++    /// Only the idle pick armed by zoom waits for a quiet camera. A pointer
++    /// move replaces the dwell and must keep the normal moving-pick cadence.
++    #[cfg(target_arch = "wasm32")]
++    zoom_hover_at: Option<iced::time::Instant>,
+     /// When a moving cursor may next run the rollover pick, so the highlight
+     /// follows the pointer instead of waiting for it to stop. Spaced like the
+     /// moving snap pass: `SNAP_MOVING_MS`, or four times the last pick's cost.
+@@ -3633,6 +3637,8 @@
+             pointer_pulses: PointerPulses {
+                 hover_move_seq: 0,
+                 hover_dwell: None,
++                #[cfg(target_arch = "wasm32")]
++                zoom_hover_at: None,
+                 hover_pick_due: iced::time::Instant::now(),
+                 move_owed: None,
+                 box_preview_pending: None,
 --- a/src/app/view/mod.rs
 +++ b/src/app/view/mod.rs
-@@ -436,7 +436,41 @@
+@@ -436,7 +436,45 @@
  
  #[cfg(target_arch = "wasm32")]
  pub(in crate::app) fn every(period: std::time::Duration) -> Subscription<()> {
@@ -100,6 +122,10 @@
 +    Always,
 +    Control,
 +    Fonts,
++    // The subscription key restarts the wait on a new view. No message is
++    // sent for intermediate frames, which would rebuild the whole UI.
++    ZoomHover(iced::time::Instant),
++    Settle(usize, u64),
 +}
 +
 +#[cfg(target_arch = "wasm32")]
@@ -110,7 +136,7 @@
 +        use crate::io::{host_bridge, web_drop};
 +        use crate::scene::model::image_model;
 +        match self {
-+            Self::Always => true,
++            Self::Always | Self::ZoomHover(_) | Self::Settle(..) => true,
 +            Self::Fonts => !host_bridge::is_embed_mode() || crate::scene::text::web_font::has_pending(),
 +            Self::Control => {
 +                super::control::web_pending()
@@ -129,7 +155,7 @@
          use iced::futures::StreamExt;
          use wasm_bindgen::{closure::Closure, JsCast};
  
-@@ -454,7 +488,9 @@
+@@ -454,7 +492,9 @@
  
          let (sender, ticks) = iced::futures::channel::mpsc::unbounded();
          let tick = Closure::<dyn FnMut()>::new(move || {
@@ -140,7 +166,45 @@
          });
          let millis = i32::try_from(period.as_millis()).unwrap_or(i32::MAX);
          let id = web_sys::window().and_then(|window| {
-@@ -5609,7 +5645,8 @@
+@@ -5419,7 +5459,18 @@
+         // moment the cursor has been still for the dwell window — without
+         // this `ViewportMove` alone never re-fires once the user stops.
+         let hover_dwell = if self.hover_dwell_needs_frame() {
+-            crate::app::tool_windows::main_window_frames().map(|_| Message::FramePulse(FramePulseMsg::HoverDwellTick))
++            #[cfg(target_arch = "wasm32")]
++            let ticks = if let Some(at) = self.waiting_for_zoom_hover() {
++                web_interval(
++                    std::time::Duration::from_millis(crate::app::HOVER_DWELL_MS as u64),
++                    WebPoll::ZoomHover(at),
++                )
++            } else {
++                crate::app::tool_windows::main_window_frames().map(|_| ())
++            };
++            #[cfg(not(target_arch = "wasm32"))]
++            let ticks = crate::app::tool_windows::main_window_frames();
++            ticks.map(|_| Message::FramePulse(FramePulseMsg::HoverDwellTick))
+         } else {
+             Subscription::none()
+         };
+@@ -5499,7 +5550,16 @@
+             every(std::time::Duration::from_millis(50))
+                 .map(|_| Message::Tick(iced::time::Instant::now()))
+         } else if self.tabs[self.active_tab].scene.is_settling() {
+-            crate::app::tool_windows::main_window_frames().map(Message::Tick)
++            // Navigation input already redraws the scene. Wake at the LOD
++            // deadline and keep the existing settle check for a late render.
++            #[cfg(target_arch = "wasm32")]
++            let ticks = web_interval(
++                std::time::Duration::from_millis(crate::scene::Scene::NAV_SETTLE_MS as u64),
++                WebPoll::Settle(self.active_tab, self.tabs[self.active_tab].scene.epochs.camera_generation),
++            ).map(|_| iced::time::Instant::now());
++            #[cfg(not(target_arch = "wasm32"))]
++            let ticks = crate::app::tool_windows::main_window_frames();
++            ticks.map(Message::Tick)
+         } else if crate::scene::pipeline::wire_lod::levels_pending()
+             || crate::scene::pipeline::silhouettes_pending()
+             || self.tabs[self.active_tab].scene.walks_pending()
+@@ -5609,7 +5669,8 @@
          // pending. Native has system fonts, so no polling. (#141)
          #[cfg(target_arch = "wasm32")]
          let web_fonts =
@@ -150,7 +214,7 @@
          #[cfg(not(target_arch = "wasm32"))]
          let web_fonts = Subscription::none();
          // Periodic autosave (SAVETIME): a `.sv$` recovery copy beside the file
-@@ -5716,7 +5753,7 @@
+@@ -5716,7 +5777,7 @@
              super::control::http_bridge::subscribe().map(|v0| Message::Control(ControlMsg::Request(v0))),
          ]);
          #[cfg(target_arch = "wasm32")]
@@ -159,6 +223,55 @@
              .map(|_| Message::Platform(PlatformMsg::PollWebControl));
          // The ends of the point cloud reads that the drawing starts (the
          // web build reads in place).
+--- a/src/app/update/viewport/input.rs
++++ b/src/app/update/viewport/input.rs
+@@ -316,5 +316,11 @@
+             .scene
+             .record_nav_perf(crate::scene::NavPerfOp::Zoom, nav_started);
+         self.arm_hover_after_navigation(i);
++        #[cfg(target_arch = "wasm32")]
++        {
++            self.pointer_pulses.zoom_hover_at = self.pointer_pulses.hover_dwell.as_ref()
++                .filter(|_| self.tabs[i].active_cmd.is_none() && !self.client_pick_pending(i))
++                .map(|d| d.last_move_at);
++        }
+         Task::none()
+     }
+@@ -586,6 +592,20 @@
+         Task::none()
+     }
+-
++
++    #[cfg(target_arch = "wasm32")]
++    pub(in crate::app) fn waiting_for_zoom_hover(&self) -> Option<iced::time::Instant> {
++        let dwell = self.pointer_pulses.hover_dwell.as_ref()?;
++        let i = self.active_tab;
++        let tab = self.tabs.get(i)?;
++        (self.pointer_pulses.zoom_hover_at == Some(dwell.last_move_at)
++            && dwell.tab == i
++            && dwell.camera_generation == tab.scene.epochs.camera_generation
++            && tab.active_cmd.is_none()
++            && !self.client_pick_pending(i)
++            && !self.editing_text_without_pick(i))
++            .then_some(dwell.last_move_at)
++    }
++
+     pub(in crate::app) fn hover_dwell_needs_frame(&self) -> bool {
+         let Some(dwell) = &self.pointer_pulses.hover_dwell else {
+             return false;
+@@ -617,6 +637,12 @@
+             return Task::none();
+         };
+         let dwell_ms = crate::app::HOVER_DWELL_MS;
++        // A tick for the preceding view can already be in the message queue.
++        // The moving-pointer deadline is not a reason to pick mid-zoom.
++        #[cfg(target_arch = "wasm32")]
++        if self.waiting_for_zoom_hover().is_some_and(|at| at.elapsed().as_millis() < dwell_ms) {
++            return Task::none();
++        }
+         let now = Instant::now();
+         if now.duration_since(dwell.last_move_at).as_millis() < dwell_ms
+             && now < self.pointer_pulses.hover_pick_due
 --- a/crates/ocs_render/src/scene/pipeline/wire_gpu.rs
 +++ b/crates/ocs_render/src/scene/pipeline/wire_gpu.rs
 @@ -958,6 +958,17 @@
@@ -277,7 +390,8 @@
 @@ -1960,20 +1960,44 @@
          && slab.inst_off + new_inst_len <= inst_cap
  }
- 
+-
++
 +// Only the synchronous allocation of a dense, retained wire arena is
 +// eligible for the WebGL usage hint. Staging buffers, text and other
 +// vertex data continue to use wgpu's default regardless of their size.
@@ -320,12 +434,132 @@
 +    WIRE_BUFFER_BYTES.set(previous);
 +    buffer
  }
- 
+-
++
  /// One entity slab as the camera cull sees it: its instance range and the
-@@ -2223,64 +2247,33 @@
+@@ -1999,6 +2023,13 @@
+ /// Slabs per cull chunk: on 600k POINT a few thousand bounds tests per camera
+ /// move instead of 600k, while a chunk on the view's edge tests few slabs.
+ const WIRE_CULL_CHUNK: usize = 256;
++
++// A row of a dense drawing can cross the edge in every coarse chunk.
++// Subdivide only the boundary work on the single-threaded web renderer.
++#[cfg(target_arch = "wasm32")]
++const WIRE_CULL_LEAF: usize = 16;
++#[cfg(target_arch = "wasm32")]
++const _: () = assert!(WIRE_CULL_CHUNK % WIRE_CULL_LEAF == 0);
+-
++
+ /// The camera cull's view of an arena: its slabs in submission order, grouped
+ /// into chunks of consecutive slabs with the bounds of all of them.
+@@ -2016,6 +2047,8 @@
+     /// Each chunk's slabs joined where they touch.
+     runs: Vec<(u32, u32)>,
+     chunks: Vec<WireCullChunk>,
++    #[cfg(target_arch = "wasm32")]
++    leaves: Vec<WireCullChunk>,
+ }
+-
++
+ #[derive(Debug)]
+@@ -2030,8 +2063,25 @@
+         let mut slabs: Vec<WireCullSlab> = slabs.filter(|slab| slab.inst_len > 0).collect();
+         slabs.sort_unstable_by_key(|slab| slab.inst_off);
+         let mut runs: Vec<(u32, u32)> = Vec::new();
+-        let mut chunks = Vec::with_capacity(slabs.len().div_ceil(WIRE_CULL_CHUNK));
+-        for (index, group) in slabs.chunks(WIRE_CULL_CHUNK).enumerate() {
++        let chunks = Self::group(&slabs, WIRE_CULL_CHUNK, &mut runs);
++        #[cfg(target_arch = "wasm32")]
++        let leaves = if slabs.len() >= 100_000 {
++            Self::group(&slabs, WIRE_CULL_LEAF, &mut runs)
++        } else {
++            Vec::new()
++        };
++        Self {
++            slabs,
++            runs,
++            chunks,
++            #[cfg(target_arch = "wasm32")]
++            leaves,
++        }
++    }
++
++    fn group(slabs: &[WireCullSlab], size: usize, runs: &mut Vec<(u32, u32)>) -> Vec<WireCullChunk> {
++        let mut chunks = Vec::with_capacity(slabs.len().div_ceil(size));
++        for (index, group) in slabs.chunks(size).enumerate() {
+             let first_run = runs.len();
+             let mut aabb = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+             let mut z = [f32::INFINITY, f32::NEG_INFINITY];
+@@ -2058,14 +2108,22 @@
+                 aabb = [f32::NEG_INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::INFINITY];
+                 z = [0.0, 0.0];
+             }
+-            let start = index * WIRE_CULL_CHUNK;
++            let start = index * size;
+             chunks.push(WireCullChunk {
+                 slabs: start..start + group.len(),
+                 runs: first_run..runs.len(),
+                 bounds: RunBounds { aabb, z },
+             });
+         }
+-        Self { slabs, runs, chunks }
++        chunks
++    }
++
++    fn append_edge(&self, view: &WireCullView, chunk: &WireCullChunk, out: &mut Vec<(u32, u32)>) {
++        for slab in &self.slabs[chunk.slabs.clone()] {
++            if !view.offscreen(RunBounds { aabb: slab.aabb, z: slab.z }) {
++                out.push((slab.inst_off, slab.inst_off + slab.inst_len));
++            }
++        }
+     }
+-
++
+     /// [`visible_wire_ranges`] over the indexed slabs.
+@@ -2087,16 +2145,28 @@
+                 } else if view.onscreen(chunk.bounds) {
+                     self.runs[chunk.runs.clone()].to_vec()
+                 } else {
+-                    self.slabs[chunk.slabs.clone()]
+-                        .iter()
+-                        .filter(|slab| {
+-                            !view.offscreen(RunBounds {
+-                                aabb: slab.aabb,
+-                                z: slab.z,
+-                            })
+-                        })
+-                        .map(|slab| (slab.inst_off, slab.inst_off + slab.inst_len))
+-                        .collect()
++                    let mut part = Vec::new();
++                    #[cfg(target_arch = "wasm32")]
++                    if !self.leaves.is_empty() {
++                        // The coarse size is a multiple of the leaf size. Only
++                        // the last leaf can be short. Keep holes and ordering
++                        // exactly as in the full per-slab scan.
++                        let first = chunk.slabs.start / WIRE_CULL_LEAF;
++                        let end = chunk.slabs.end.div_ceil(WIRE_CULL_LEAF);
++                        for leaf in &self.leaves[first..end] {
++                            if view.offscreen(leaf.bounds) {
++                                continue;
++                            }
++                            if view.onscreen(leaf.bounds) {
++                                part.extend_from_slice(&self.runs[leaf.runs.clone()]);
++                            } else {
++                                self.append_edge(&view, leaf, &mut part);
++                            }
++                        }
++                        return part;
++                    }
++                    self.append_edge(&view, chunk, &mut part);
++                    part
+                 }
+             })
+             .collect();
+@@ -2223,64 +2293,33 @@
              return None;
          }
- 
+-
++
 -        struct PackedSlab {
 -            handle: Handle,
 -            base_depth: f32,
@@ -410,9 +644,10 @@
                      content: 0,
                      geometry: 0,
                  },
-@@ -2288,7 +2281,11 @@
+@@ -2288,7 +2327,11 @@
          }
- 
+-
++
          let inst_tail = instances.len() as u32;
 -        let inst_cap = ((inst_tail as u64 * HEADROOM_NUM / HEADROOM_DEN)
 +        // A large packed web drawing should not reserve half a drawing
@@ -423,3 +658,13 @@
              .max(MIN_INST_CAP)
              .min(packed_limit)) as u32;
          let inst_buf = alloc_packed_initialized(device, queue, inst_cap as u64, &instances);
+--- a/crates/ocs_render/src/scene/invalidation.rs
++++ b/crates/ocs_render/src/scene/invalidation.rs
+@@ -2331,5 +2331,5 @@
+     /// Milliseconds after the last camera change during which the view counts as
+     /// "actively navigating" for interaction-LOD purposes.
+-    const NAV_SETTLE_MS: u128 = 130;
++    pub const NAV_SETTLE_MS: u128 = 130;
+-
++
+     /// Interaction LOD: true while the view is actively being panned / zoomed /
