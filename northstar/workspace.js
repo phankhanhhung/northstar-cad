@@ -1,3 +1,4 @@
+import { fileBar } from './file-bar.js'
 import { Drawing, pathFor } from './drive.js'
 
 const messages = {
@@ -36,13 +37,6 @@ const messages = {
 const styles = [
   ':host{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0;background:#191d23;color:#edf1f7;font:13px system-ui}',
   'iframe{display:block;flex:1;min-height:0;width:100%;border:0;background:#171e28}',
-  'header{display:flex;align-items:center;flex-wrap:wrap;gap:6px;background:#202833;padding:7px 12px;border-bottom:1px solid #414751}',
-  'strong{color:#56c8ff;font-size:16px;letter-spacing:.05em;margin-right:8px}',
-  'span{flex:1;min-width:96px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;margin:0 6px}',
-  'output{color:#b5c4d7;margin-right:6px;font-size:12px}output[data-error]{color:#ffbd8e}',
-  'button{font:inherit;font-weight:500;background:#323e4d;color:inherit;padding:6px 10px;border:1px solid transparent;border-radius:5px;cursor:pointer}',
-  'button[data-action=save]{background:#66cfff;color:#0a2235;font-weight:650}',
-  'button:disabled{opacity:.48;cursor:default}button:enabled:hover{border-color:#8ac9fa}',
 ].join('\n')
 
 export function workspace(host, shadow, initialPath, srcdoc) {
@@ -58,7 +52,6 @@ export function workspace(host, shadow, initialPath, srcdoc) {
   const listen = (obj, name, fn) => obj.addEventListener(name, fn, { signal: life.signal })
   element('style', shadow, styles)
   const bar = element('header', shadow)
-  element('strong', bar, 'CAD')
   const button = (action, label, fn) => {
     const b = element('button', bar, label)
     b.dataset.action = action
@@ -73,7 +66,7 @@ export function workspace(host, shadow, initialPath, srcdoc) {
     if (path === current.drawing?.path) start(path)
     else navigation.go(path)
   }
-  button('drive', 'Drive', () => go('/drive'))
+  const drive = button('drive', 'Drive', () => go('/drive'))
   const newDwg = button('dwg', '+ DWG', () => go('/cad/new-dwg'))
   const newDxf = button('dxf', '+ DXF', () => go('/cad/new-dxf'))
   const pick = button('open', t('open'), async () => {
@@ -114,6 +107,10 @@ export function workspace(host, shadow, initialPath, srcdoc) {
   status.setAttribute('role', 'status')
   const save = button('save', t('save'), () => requestSave(current, false))
   const copy = button('copy', t('copy'), () => requestSave(current, true))
+  fileBar(bar, {
+    name, status, save, actions: [drive, newDwg, newDxf, pick, legacy, copy],
+    locale: host.locale, signal: life.signal,
+  })
   const active = s => s === current && !life.signal.aborted
   const post = (s, type, fields, transfer = []) => {
     if (active(s)) s.frame?.contentWindow?.postMessage({ source: 'opencadstudio-host', type, ...fields }, location.origin, transfer)

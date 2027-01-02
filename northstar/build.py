@@ -115,7 +115,7 @@ def build():
     install(SOURCE, engine)
     pack_wasm(engine)
     embed_location(engine)
-    for name in ("app.js", "drive.js", "workspace.js"):
+    for name in ("app.js", "drive.js", "workspace.js", "file-bar.js"):
         shutil.copyfile(ROOT / "northstar" / name, OUT / name)
     shutil.copyfile(ROOT / "northstar/boot.js", engine / "boot.js")
     # Retire the two old generated binaries only after installing the new loader.

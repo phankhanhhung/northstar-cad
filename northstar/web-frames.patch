@@ -668,3 +668,68 @@
 -
 +
      /// Interaction LOD: true while the view is actively being panned / zoomed /
+diff --git a/src/app/view/modal.rs b/src/app/view/modal.rs
+--- a/src/app/view/modal.rs
++++ b/src/app/view/modal.rs
+@@ -3522,33 +3522,34 @@
+             .size(13)
+             .style(dialog_muted_text_style),
+     );
+-
++
+-    container(
+-        column![
+-            body,
+-            Space::new().height(20),
+-            row![
+-                dialog_button(
+-                    t!("OK"),
+-                    crate::ui::style::form::on_enter(Message::CloseModal),
+-                    button::primary
+-                ),
+-                Space::new().width(8),
+-                dialog_button(
+-                    crate::tr!("gpu", "silence"),
+-                    Message::About(AboutMsg::GpuWarningSilence),
+-                    button::secondary
+-                ),
+-            ],
+-        ]
+-        .spacing(0),
+-    )
+-    .style(dialog_body_style)
+-    .center_x(sizing.width)
+-    .center_y(sizing.height)
+-    .padding([24, 28])
+-    .into()
++    // The adapter name and translated guidance can be taller than the web
++    // viewport. Keep both actions reachable and let the device label wrap.
++    let height = if sizing.height == Fill { Fill } else { Fit };
++    let body = body.width(Fill).padding(iced::Padding {
++        right: 12.0, ..iced::Padding::ZERO
++    });
++    let actions = row![
++        dialog_button(
++            t!("OK"),
++            crate::ui::style::form::on_enter(Message::CloseModal),
++            button::primary
++        ),
++        button(text(crate::tr!("gpu", "silence")).size(13))
++            .on_press(Message::About(AboutMsg::GpuWarningSilence))
++            .padding([6, 10])
++            .style(button::secondary),
++    ].spacing(8);
++    container(column![
++        iced::widget::scrollable(body).width(Fill).height(height),
++        actions,
++    ].spacing(12).width(Fill).height(height))
++        .style(dialog_body_style)
++        .padding([12, 14])
++        .width(Fill)
++        .height(height)
++        .into()
+ }
+-
++
+ fn donation_dialog_window(sizing: crate::ui::modal::ModalSizing) -> Element<'static, Message> {
+     container(
