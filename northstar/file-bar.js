@@ -95,10 +95,23 @@ export function fileBar(header, { name, status, save, drafts, actions, locale, s
     if (detail.matches(':popover-open')) place(detail, title, false)
     if (commands.matches(':popover-open')) place(commands, menu, true)
   }
-  const size = new ResizeObserver(resize)
+  // Switching to popover can change the height we just observed. Defer
+  // those writes to the next frame, including resize bursts in WebKit.
+  let frame = null
+  const size = new ResizeObserver(() => {
+    if (frame !== null) return
+    frame = requestAnimationFrame(() => {
+      frame = null
+      resize()
+    })
+  })
   size.observe(header)
   resize()
-  signal.addEventListener('abort', () => { size.disconnect(); changes.disconnect() }, { once: true })
+  signal.addEventListener('abort', () => {
+    size.disconnect()
+    changes.disconnect()
+    if (frame !== null) cancelAnimationFrame(frame)
+  }, { once: true })
   return language
 }
 
@@ -129,6 +142,7 @@ header.ns-file{container:file / inline-size;display:block;flex:none;min-width:0;
 .ns-file .file-actions[popover] button{width:100%;max-width:none;min-height:38px;justify-content:flex-start;border-color:transparent;background:transparent;padding-inline:12px}
 .ns-file .file-actions[popover] button:enabled:hover{background:#414754}
 @container file (max-width:1049px){
+ .ns-file .file-actions:not([popover]){display:none}
  .ns-file .file-title{max-width:45%}
 }
 @container file (max-width:680px){

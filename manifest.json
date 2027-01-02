@@ -1,11 +1,11 @@
 {
   "id": "northstar.cad",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "displayName": "CAD",
   "trust": "native",
   "packaging": "remote",
   "runtime": "dom",
-  "entry": { "module": "northstar.cad/0.1.9/app.js" },
+  "entry": { "module": "northstar.cad/0.1.10/app.js" },
   "requires": { "features": ["drive.files"] },
   "capabilities": ["resource.read", "resource.write"],
   "contributes": {
